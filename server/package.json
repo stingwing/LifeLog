@@ -1,0 +1,19 @@
+{
+  "name": "location-tracking-server",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "start": "node --env-file-if-exists=.env src/index.ts",
+    "dev": "node --watch --env-file-if-exists=.env src/index.ts",
+    "import-google": "node --env-file-if-exists=.env scripts/import-google.ts",
+    "backup": "node --env-file-if-exists=.env scripts/backup.ts"
+  },
+  "dependencies": {
+    "express": "^5.1.0",
+    "leaflet": "^1.9.4"
+  }
+}

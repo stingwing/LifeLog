@@ -1,0 +1,163 @@
+# LifeLog: your own location history
+
+```
+ iPhone / Android app (mobile/)          The Dell (server/)
+ ┌──────────────────────────┐   HTTPS   ┌─────────────────────────────┐
+ │ background location task │──────────▶│ POST /api/points            │
+ │ → local SQLite queue     │ Tailscale │ → SQLite  data/locations.db │
+ │ → uploads in batches     │           │ timeline website  /         │
+ └──────────────────────────┘           │ GPX export, Google importer │
+                                        └─────────────────────────────┘
+```
+
+* The phone stores every point locally and only deletes it after the server confirms it has it.
+  Being offline, out of range or having the Dell switched off loses nothing.
+* The server is Node 24 + SQLite (built in) + Express. Your data is one file you can copy.
+* Duplicate points are ignored, so re-uploading or re-importing is always safe.
+
+---
+
+## 1. Server on the Dell
+
+Needs **Node.js 24+** (`node -v`).
+
+```powershell
+cd server
+npm install
+copy .env.example .env
+node -e "console.log(require('crypto').randomBytes(32).toString('hex'))"
+```
+
+Put that random string into `.env` as `API_TOKEN=...`, then start it:
+
+```powershell
+npm start
+```
+
+Open http://localhost:8787 on the Dell and paste the token when asked.
+
+### Reach it from your phone: Tailscale
+
+1. Install Tailscale on the Dell and the iPhone and sign both into the same account.
+2. On the Dell, run:
+
+   ```powershell
+   tailscale serve --bg 8787
+   ```
+
+   This gives you an address like `https://dell.your-tailnet.ts.net` with a real HTTPS certificate.
+   Only your own Tailscale devices can reach it; nothing is exposed to the internet.
+3. Use that address as the **Server address** in the app.
+
+(The iPhone needs HTTPS: iOS blocks plain `http://` to anything except local addresses.)
+
+### Keep it running
+
+* **Windows Dell:** create a Task Scheduler task that runs at startup ("Run whether user is logged on or not"):
+  program `node`, arguments `--env-file=.env src/index.ts`, start in `…\LocationTracking\server`.
+* **Linux Dell:** use a systemd service with `WorkingDirectory=/path/to/server` and
+  `ExecStart=/usr/bin/node --env-file=.env src/index.ts`, `Restart=always`.
+
+### Backups
+
+```powershell
+npm run backup
+```
+
+This writes a safe copy to `server/backups/` and keeps the newest 30. Schedule it daily, and
+copy that folder somewhere other than the Dell (OneDrive, a USB drive, a NAS).
+**One copy is not a backup.**
+
+### Import your old Google history
+
+Get whichever export you can, then pass the files or folder to the importer:
+
+| Where | What you get |
+|---|---|
+| takeout.google.com → Location History (Timeline) | `Records.json` and/or `Semantic Location History/…` |
+| Android: Settings → Location → Location services → Timeline → Export | `Timeline.json` |
+| iPhone: Google Maps → profile → Your Timeline → settings → Export Timeline data (menu names vary by version) | `location-history.json` |
+
+```powershell
+npm run import-google -- "C:\path\to\Takeout\Location History"
+```
+
+---
+
+## 2. The app (mobile/)
+
+This is an Expo (React Native) app, so it's one codebase for iPhone and Android, and you can build the iPhone
+version from Windows using Expo's cloud build service (EAS). Location is a self-contained feature under
+`src/features/location/`; add new features as their own folders and new tabs in `src/app/`.
+
+### What you need for the iPhone
+
+* An **Apple Developer Program** membership (AU$149/year). It's needed to install your own app on an iPhone
+  without a Mac. (The free alternative requires a Mac with Xcode, and the app expires every 7 days.)
+* A free **Expo account** (expo.dev).
+
+### Build and install
+
+```powershell
+cd mobile
+npm install
+```
+
+Edit `app.json` and replace `com.yourname.lifelog` (iOS `bundleIdentifier`, Android `package`) with something
+unique to you, e.g. `com.<your-name>.lifelog`.
+
+```powershell
+npx eas-cli@latest login
+```
+
+```powershell
+npx eas-cli@latest device:create
+```
+
+Open the link it gives you on your iPhone to register the phone. Then:
+
+```powershell
+npx eas-cli@latest build --platform ios --profile preview
+```
+
+EAS asks to sign in to your Apple account and creates the certificates for you. When the build finishes,
+open the install link on the iPhone. (iOS may ask you to turn on Developer Mode: Settings → Privacy &
+Security → Developer Mode.)
+
+Alternative: `build --profile production` then `npx eas-cli@latest submit -p ios` to install via TestFlight.
+
+For Android: `npx eas-cli@latest build --platform android --profile preview` gives you an APK to install directly.
+
+### First run
+
+1. **Settings** tab: enter the server address (`https://dell.your-tailnet.ts.net`) and the API token → *Test connection* → *Save*.
+2. **Location** tab: *Start recording*, then allow **"Always"** when iOS asks (or in Settings → LifeLog → Location).
+3. Leave **Background App Refresh** on for LifeLog.
+
+### How background tracking works (and its limits)
+
+* Uses Balanced accuracy (~100 m, Wi-Fi/cell assisted) with a 25 m distance filter, and lets iOS batch
+  updates while in the background. Raise `accuracy` in `src/features/location/tracking.ts` if routes look rough;
+  it uses more battery.
+* **If you swipe the app away, iOS stops location updates.** To recover from that, the app keeps a 200 m
+  geofence around your last position: iOS relaunches the app when you leave it, and the app restarts
+  tracking. This is the part most worth checking on a real phone (kill the app, go for a drive, check the
+  timeline). The *Background note* row on the Location tab shows any background errors.
+* Android: there's a persistent "Recording your location history" notification; Android requires it.
+
+---
+
+## Project layout
+
+```
+server/
+  src/index.ts          API + static site
+  src/db.ts             SQLite schema and queries
+  src/google.ts         parses all Google export formats
+  scripts/              import-google, backup
+  public/index.html     timeline website (Leaflet + OpenStreetMap)
+mobile/
+  src/app/              screens (Expo Router tabs)
+  src/features/location tracking, background tasks, offline queue, upload
+  src/lib/              settings (Keychain), shared UI
+```
