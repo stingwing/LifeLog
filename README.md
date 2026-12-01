@@ -90,7 +90,21 @@ This is an Expo (React Native) app, so it's one codebase for iPhone and Android,
 version from Windows using Expo's cloud build service (EAS). Location is a self-contained feature under
 `src/features/location/`; add new features as their own folders and new tabs in `src/app/`.
 
-### What you need for the iPhone
+### Free option: SideStore (no Apple Developer account)
+
+`.github/workflows/ios-ipa.yml` builds an unsigned `LifeLog.ipa` on a GitHub macOS runner and attaches it
+to a GitHub Release. Run it from the repo's Actions tab, or:
+
+```powershell
+gh workflow run ios-ipa.yml
+```
+
+On the iPhone, download `LifeLog.ipa` from the release (signed in to GitHub in Safari) and save it to
+Files. With LocalDevVPN connected, open SideStore → My Apps → **+** and pick the file. Install it as its own
+app, not inside LiveContainer, so iOS gives it background location. A free Apple ID signs apps for 7 days,
+so refresh in SideStore every few days. Refreshing keeps the app's data.
+
+### What you need for the iPhone (paid route)
 
 * An **Apple Developer Program** membership (AU$149/year). It's needed to install your own app on an iPhone
   without a Mac. (The free alternative requires a Mac with Xcode, and the app expires every 7 days.)
