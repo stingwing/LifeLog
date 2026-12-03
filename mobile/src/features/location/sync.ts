@@ -1,5 +1,6 @@
+import { serverFetch } from '../../lib/server';
 import { getSettings } from '../../lib/settings';
-import { getKv, peek, queueSize, removeUpTo, setKv } from './queue';
+import { getKv, markUploadedUpTo, peek, queueSize, setKv } from './queue';
 
 const BATCH = 500;
 let running: Promise<SyncResult> | null = null;
@@ -27,8 +28,8 @@ export async function syncIfDue() {
 
 async function doSync(): Promise<SyncResult> {
   await setKv('lastSyncAttempt', String(Date.now()));
-  const { serverUrl, apiToken, deviceName } = await getSettings();
-  if (!serverUrl || !apiToken) {
+  const settings = await getSettings();
+  if ((!settings.serverUrl && !settings.lanUrl) || !settings.apiToken) {
     return record({ uploaded: 0, remaining: await queueSize(), error: 'Server not set up yet (Settings tab).' });
   }
 
@@ -37,16 +38,19 @@ async function doSync(): Promise<SyncResult> {
     for (;;) {
       const batch = await peek(BATCH);
       if (!batch.length) break;
-      const res = await fetchWithTimeout(`${serverUrl}/api/points`, {
+      // Tries the Tailscale address and the home-network address; throws if neither accepts the batch.
+      const { res } = await serverFetch(settings, '/api/points', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${apiToken}` },
+        headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          device: deviceName,
+          device: settings.deviceName,
           points: batch.map(({ id: _id, ...p }) => p),
         }),
       });
-      if (!res.ok) throw new Error(res.status === 401 ? 'Server rejected the API token.' : `Server error ${res.status}`);
-      await removeUpTo(batch[batch.length - 1].id);
+      // Only stop sending these points once the server says it got every one of them.
+      const reply = (await res.json().catch(() => null)) as { received?: number } | null;
+      if (reply?.received !== batch.length) throw new Error('Server did not confirm the upload; will retry.');
+      await markUploadedUpTo(batch[batch.length - 1].id);
       uploaded += batch.length;
       if (batch.length < BATCH) break;
     }
@@ -60,16 +64,4 @@ async function doSync(): Promise<SyncResult> {
 async function record(r: SyncResult) {
   await setKv('lastSyncError', r.error ?? '');
   return r;
-}
-
-async function fetchWithTimeout(url: string, init: RequestInit, ms = 20_000) {
-  const ctrl = new AbortController();
-  const t = setTimeout(() => ctrl.abort(), ms);
-  try {
-    return await fetch(url, { ...init, signal: ctrl.signal });
-  } catch (e) {
-    throw new Error((e as Error).name === 'AbortError' ? 'Server did not respond (is Tailscale on?)' : (e as Error).message);
-  } finally {
-    clearTimeout(t);
-  }
 }

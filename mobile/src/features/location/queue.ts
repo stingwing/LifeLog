@@ -1,8 +1,10 @@
 import * as SQLite from 'expo-sqlite';
 
 /**
- * Points are written here first and only deleted after the server confirms it has them,
+ * Every point is kept on the phone for good (it's tiny: ~170 bytes each, ~20 MB a year).
+ * `uploaded` = 0 means it's still waiting for the server; it's set to 1 once the server confirms it,
  * so nothing is lost while offline or if the server is down.
+ * (The table keeps its old name, location_queue, so existing installs carry on with the same data.)
  */
 export interface QueuedPoint {
   id: number;
@@ -15,6 +17,8 @@ export interface QueuedPoint {
   heading: number | null;
   battery: number | null;
 }
+
+export type HistoryPoint = Omit<QueuedPoint, 'id'>;
 
 let dbPromise: Promise<SQLite.SQLiteDatabase> | null = null;
 
@@ -30,12 +34,21 @@ function db() {
       );
       CREATE TABLE IF NOT EXISTS kv (key TEXT PRIMARY KEY, value TEXT);
     `);
+    // Older versions deleted points after upload and had no `uploaded` column.
+    const cols = await d.getAllAsync<{ name: string }>('PRAGMA table_info(location_queue)', []);
+    if (!cols.some((c) => c.name === 'uploaded')) {
+      await d.execAsync('ALTER TABLE location_queue ADD COLUMN uploaded INTEGER NOT NULL DEFAULT 0');
+    }
+    await d.execAsync(`
+      CREATE INDEX IF NOT EXISTS location_queue_ts ON location_queue (ts);
+      CREATE INDEX IF NOT EXISTS location_queue_pending ON location_queue (uploaded, id);
+    `);
     return d;
   })();
   return dbPromise;
 }
 
-export async function enqueue(points: Omit<QueuedPoint, 'id'>[]) {
+export async function enqueue(points: HistoryPoint[]) {
   if (!points.length) return;
   const d = await db();
   await d.withTransactionAsync(async () => {
@@ -48,20 +61,74 @@ export async function enqueue(points: Omit<QueuedPoint, 'id'>[]) {
   });
 }
 
+/** The oldest points still waiting for the server. */
 export async function peek(limit: number): Promise<QueuedPoint[]> {
   const d = await db();
-  return d.getAllAsync<QueuedPoint>('SELECT * FROM location_queue ORDER BY id LIMIT ?', [limit]);
+  return d.getAllAsync<QueuedPoint>(
+    `SELECT id, ts, lat, lon, accuracy, altitude, speed, heading, battery
+     FROM location_queue WHERE uploaded = 0 ORDER BY id LIMIT ?`,
+    [limit],
+  );
 }
 
-export async function removeUpTo(id: number) {
+/** The server has confirmed everything up to this id: keep the points, just stop sending them. */
+export async function markUploadedUpTo(id: number) {
   const d = await db();
-  await d.runAsync('DELETE FROM location_queue WHERE id <= ?', [id]);
+  await d.runAsync('UPDATE location_queue SET uploaded = 1 WHERE id <= ? AND uploaded = 0', [id]);
 }
 
+/** How many points are still waiting for the server. */
 export async function queueSize(): Promise<number> {
   const d = await db();
-  const row = await d.getFirstAsync<{ n: number }>('SELECT count(*) AS n FROM location_queue', []);
+  const row = await d.getFirstAsync<{ n: number }>('SELECT count(*) AS n FROM location_queue WHERE uploaded = 0', []);
   return row?.n ?? 0;
+}
+
+/** Points recorded between two times (epoch ms, `to` exclusive), oldest first. */
+export async function pointsBetween(from: number, to: number): Promise<HistoryPoint[]> {
+  const d = await db();
+  return d.getAllAsync<HistoryPoint>(
+    `SELECT ts, lat, lon, accuracy, altitude, speed, heading, battery
+     FROM location_queue WHERE ts >= ? AND ts < ? GROUP BY ts ORDER BY ts`,
+    [from, to],
+  );
+}
+
+export async function historyStats(): Promise<{ total: number; first: number | null }> {
+  const d = await db();
+  const row = await d.getFirstAsync<{ total: number; first: number | null }>(
+    'SELECT count(DISTINCT ts) AS total, min(ts) AS first FROM location_queue',
+    [],
+  );
+  return row ?? { total: 0, first: null };
+}
+
+/**
+ * Adds points that came from the server (history from before this phone kept everything, or
+ * imported Google history). Points the phone already has (same time) are skipped. Returns how many were added.
+ */
+export async function mergeFromServer(points: HistoryPoint[]): Promise<number> {
+  if (!points.length) return 0;
+  const d = await db();
+  let added = 0;
+  // One statement per chunk, no long-running transaction: each statement is atomic on its own, and the background
+  // location task can still save new points in between (a long open transaction would make its BEGIN fail).
+  const CHUNK = 200;
+  for (let i = 0; i < points.length; i += CHUNK) {
+    const chunk = points.slice(i, i + CHUNK);
+    const r = await d.runAsync(
+      `INSERT INTO location_queue (ts, lat, lon, accuracy, altitude, speed, heading, battery, uploaded)
+       SELECT column1, column2, column3, column4, column5, column6, column7, column8, 1
+       FROM (VALUES ${chunk.map(() => '(?, ?, ?, ?, ?, ?, ?, ?)').join(', ')})
+       WHERE NOT EXISTS (SELECT 1 FROM location_queue q WHERE q.ts = column1)
+       GROUP BY column1`,
+      chunk.flatMap((p) => [
+        p.ts, p.lat, p.lon, p.accuracy ?? null, p.altitude ?? null, p.speed ?? null, p.heading ?? null, p.battery ?? null,
+      ]),
+    );
+    added += r.changes;
+  }
+  return added;
 }
 
 export async function getKv(key: string): Promise<string | null> {

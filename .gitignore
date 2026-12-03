@@ -4,3 +4,4 @@ server/data/
 *.log
 .expo/
 backups/
+phone-setup.txt

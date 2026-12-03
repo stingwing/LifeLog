@@ -7,6 +7,7 @@ export default function RootLayout() {
   return (
     <Tabs screenOptions={{ headerTitleAlign: 'center' }}>
       <Tabs.Screen name="index" options={{ title: 'Location' }} />
+      <Tabs.Screen name="timeline" options={{ title: 'Timeline' }} />
       <Tabs.Screen name="settings" options={{ title: 'Settings' }} />
     </Tabs>
   );
