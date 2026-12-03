@@ -32,12 +32,6 @@ export async function serverFetch(s: ServerSettings, path: string, init: Request
   throw new Error(`Server not reachable. ${failures.join(' · ')}`);
 }
 
-/** The address that answered most recently, for links like "Open my timeline". */
-export async function preferredUrl(s: ServerSettings): Promise<string> {
-  const urls = serverUrls(s);
-  const last = await getKv('lastGoodUrl');
-  return last && urls.includes(last) ? last : (urls[0] ?? '');
-}
 
 export async function fetchWithTimeout(url: string, init: RequestInit, ms: number) {
   const ctrl = new AbortController();

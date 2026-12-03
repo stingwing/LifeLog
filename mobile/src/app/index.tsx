@@ -1,7 +1,7 @@
-import { useFocusEffect } from 'expo-router';
+import { router, useFocusEffect } from 'expo-router';
 import { useCallback, useState } from 'react';
-import { Alert, Linking, ScrollView, Text } from 'react-native';
-import { getKv, queueSize } from '../features/location/queue';
+import { Alert, ScrollView, Text } from 'react-native';
+import { getKv, historyStats, queueSize } from '../features/location/queue';
 import { syncNow } from '../features/location/sync';
 import {
   isTracking,
@@ -11,8 +11,6 @@ import {
   stopTracking,
   type PermissionState,
 } from '../features/location/tracking';
-import { preferredUrl } from '../lib/server';
-import { getSettings } from '../lib/settings';
 import { Button, Card, Row, useTheme } from '../lib/ui';
 
 interface Status {
@@ -23,7 +21,7 @@ interface Status {
   lastSyncOk: number;
   lastSyncError: string;
   lastTaskError: string;
-  serverUrl: string;
+  stored: number;
 }
 
 const PERMISSION_TEXT: Record<PermissionState, string> = {
@@ -48,7 +46,7 @@ export default function LocationScreen() {
   const [busy, setBusy] = useState(false);
 
   const refresh = useCallback(async () => {
-    const [tracking, permission, queued, lastFix, lastSyncOk, lastSyncError, lastTaskError, settings] = await Promise.all([
+    const [tracking, permission, queued, lastFix, lastSyncOk, lastSyncError, lastTaskError, history] = await Promise.all([
       isTracking(),
       permissionState(),
       queueSize(),
@@ -56,17 +54,17 @@ export default function LocationScreen() {
       getKv('lastSyncOk'),
       getKv('lastSyncError'),
       getKv('lastTaskError'),
-      getSettings(),
+      historyStats(),
     ]);
     setS({
       tracking,
       permission,
       queued,
+      stored: history.total,
       lastFix: Number(lastFix ?? 0),
       lastSyncOk: Number(lastSyncOk ?? 0),
       lastSyncError: lastSyncError ?? '',
       lastTaskError: lastTaskError ?? '',
-      serverUrl: await preferredUrl(settings),
     });
   }, []);
 
@@ -123,6 +121,7 @@ export default function LocationScreen() {
       </Card>
 
       <Card>
+        <Row label="Stored on this phone" value={s.stored.toLocaleString()} />
         <Row label="Waiting to upload" value={String(s.queued)} />
         <Row label="Last upload" value={ago(s.lastSyncOk)} />
         {!!s.lastSyncError && <Row label="Upload problem" value={s.lastSyncError} tone="danger" />}
@@ -131,10 +130,10 @@ export default function LocationScreen() {
 
       <Button title={s.tracking ? 'Stop recording' : 'Start recording'} kind={s.tracking ? 'danger' : 'primary'} onPress={toggle} disabled={busy} />
       <Button title="Upload now" kind="secondary" onPress={sync} disabled={busy} />
-      <Button title="Open my timeline" kind="secondary" onPress={() => Linking.openURL(s.serverUrl)} disabled={!s.serverUrl} />
+      <Button title="Open my timeline" kind="secondary" onPress={() => router.navigate('/timeline')} />
 
       <Text style={{ color: t.muted, fontSize: 13, marginTop: 8, lineHeight: 18 }}>
-        Points are stored on the phone first and only deleted once your server confirms it has them, so being offline
+        Every point stays on this phone and is also sent to your server, which confirms each one, so being offline
         or away from home loses nothing.
       </Text>
     </ScrollView>

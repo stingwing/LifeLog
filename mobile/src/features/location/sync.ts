@@ -1,6 +1,6 @@
 import { serverFetch } from '../../lib/server';
 import { getSettings } from '../../lib/settings';
-import { getKv, peek, queueSize, removeUpTo, setKv } from './queue';
+import { getKv, markUploadedUpTo, peek, queueSize, setKv } from './queue';
 
 const BATCH = 500;
 let running: Promise<SyncResult> | null = null;
@@ -47,7 +47,7 @@ async function doSync(): Promise<SyncResult> {
           points: batch.map(({ id: _id, ...p }) => p),
         }),
       });
-      await removeUpTo(batch[batch.length - 1].id);
+      await markUploadedUpTo(batch[batch.length - 1].id);
       uploaded += batch.length;
       if (batch.length < BATCH) break;
     }

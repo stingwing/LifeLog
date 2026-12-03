@@ -10,7 +10,7 @@
                                         └─────────────────────────────┘
 ```
 
-* The phone stores every point locally and only deletes it after the server confirms it has it.
+* The phone keeps every point it records (about 20 MB a year) and also uploads it; the server confirms each batch.
   Being offline, out of range or having the Dell switched off loses nothing.
 * The server is Node 24 + SQLite (built in) + Express. Your data is one file you can copy.
 * Duplicate points are ignored, so re-uploading or re-importing is always safe.
@@ -162,11 +162,16 @@ For Android: `npx eas-cli@latest build --platform android --profile preview` giv
 
 ### First run
 
-1. **Settings** tab: enter the server address (`https://dell.your-tailnet.ts.net`), optionally the home network
-   address (`http://192.168.x.x:8787`), and the API token → *Test connection* (it checks each address) → *Save*.
+1. On the Dell, in `server`, run `npm run phone-setup`. It prints a setup block (server address, home
+   network address, token) and saves it as `phone-setup.txt`. Copy the block to the phone (e.g. email it to
+   yourself), then in the app: **Settings → Paste setup**, or **Import setup file** for the .txt. It fills in,
+   saves and tests everything. Delete `phone-setup.txt` afterwards: it contains the token.
+   (Or type the addresses and token in by hand → *Test connection* → *Save*.)
    If iOS asks to find devices on your local network, allow it.
 2. **Location** tab: *Start recording*, then allow **"Always"** when iOS asks (or in Settings → LifeLog → Location).
 3. Leave **Background App Refresh** on for LifeLog.
+4. Optional: **Settings → Copy full history to this phone** to also keep older history (or Google imports)
+   from the server on the phone. The **Timeline** tab shows any day on a map, even offline.
 
 ### How background tracking works (and its limits)
 
@@ -188,7 +193,7 @@ server/
   src/index.ts          API + static site
   src/db.ts             SQLite schema and queries
   src/google.ts         parses all Google export formats
-  scripts/              import-google, backup
+  scripts/              import-google, backup, phone-setup
   public/index.html     timeline website (Leaflet + OpenStreetMap)
 mobile/
   src/app/              screens (Expo Router tabs)
