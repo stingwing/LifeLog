@@ -64,8 +64,9 @@ export default function SettingsScreen() {
     const problem = setupProblem(parsed);
     if (problem) return Alert.alert("That doesn't look like a LifeLog setup", problem);
     const next: ServerSettings = {
-      serverUrl: parsed.serverUrl ?? '',
-      lanUrl: parsed.lanUrl ?? '',
+      // An address the block leaves out keeps whatever is already saved.
+      serverUrl: parsed.serverUrl ?? s!.serverUrl,
+      lanUrl: parsed.lanUrl ?? s!.lanUrl,
       apiToken: parsed.apiToken!,
       deviceName: parsed.deviceName ?? s!.deviceName,
     };

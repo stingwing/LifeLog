@@ -111,17 +111,23 @@ export async function mergeFromServer(points: HistoryPoint[]): Promise<number> {
   if (!points.length) return 0;
   const d = await db();
   let added = 0;
-  await d.withTransactionAsync(async () => {
-    for (const p of points) {
-      const r = await d.runAsync(
-        `INSERT INTO location_queue (ts, lat, lon, accuracy, altitude, speed, heading, battery, uploaded)
-         SELECT ?, ?, ?, ?, ?, ?, ?, ?, 1
-         WHERE NOT EXISTS (SELECT 1 FROM location_queue WHERE ts = ?)`,
-        [p.ts, p.lat, p.lon, p.accuracy ?? null, p.altitude ?? null, p.speed ?? null, p.heading ?? null, p.battery ?? null, p.ts],
-      );
-      added += r.changes;
-    }
-  });
+  // One statement per chunk, no long-running transaction: each statement is atomic on its own, and the background
+  // location task can still save new points in between (a long open transaction would make its BEGIN fail).
+  const CHUNK = 200;
+  for (let i = 0; i < points.length; i += CHUNK) {
+    const chunk = points.slice(i, i + CHUNK);
+    const r = await d.runAsync(
+      `INSERT INTO location_queue (ts, lat, lon, accuracy, altitude, speed, heading, battery, uploaded)
+       SELECT column1, column2, column3, column4, column5, column6, column7, column8, 1
+       FROM (VALUES ${chunk.map(() => '(?, ?, ?, ?, ?, ?, ?, ?)').join(', ')})
+       WHERE NOT EXISTS (SELECT 1 FROM location_queue q WHERE q.ts = column1)
+       GROUP BY column1`,
+      chunk.flatMap((p) => [
+        p.ts, p.lat, p.lon, p.accuracy ?? null, p.altitude ?? null, p.speed ?? null, p.heading ?? null, p.battery ?? null,
+      ]),
+    );
+    added += r.changes;
+  }
   return added;
 }
 

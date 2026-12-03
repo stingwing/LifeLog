@@ -1,5 +1,8 @@
 import { getKv, setKv } from '../features/location/queue';
-import { serverUrls, type ServerSettings } from './settings';
+import { cleanUrl, serverUrls, type ServerSettings } from './settings';
+
+/** The home-network address answers in well under a second when we're home; away, don't wait long for it. */
+const LAN_TIMEOUT_MS = 4_000;
 
 /** Thrown when the server answered but refused or failed the request (trying another address won't help). */
 export class ServerError extends Error {}
@@ -15,14 +18,22 @@ export async function serverFetch(s: ServerSettings, path: string, init: Request
   if (last && urls.includes(last)) urls.sort((a, b) => Number(b === last) - Number(a === last));
 
   const headers = { ...(init.headers as Record<string, string>), Authorization: `Bearer ${s.apiToken.trim()}` };
+  const lan = cleanUrl(s.lanUrl);
   const failures: string[] = [];
   for (const base of urls) {
     let res: Response;
     try {
-      res = await fetchWithTimeout(`${base}${path}`, { ...init, headers }, timeoutMs);
+      const ms = base === lan ? Math.min(timeoutMs, LAN_TIMEOUT_MS) : timeoutMs;
+      res = await fetchWithTimeout(`${base}${path}`, { ...init, headers }, ms);
     } catch (e) {
       failures.push(`${base}: ${(e as Error).message}`);
       continue; // Unreachable from here: try the next address.
+    }
+    // Our server always answers in JSON and never redirects. Anything else (a Wi-Fi sign-in page, some other
+    // device at the same home address on a different network) isn't our server: try the next address.
+    if (res.redirected || !(res.headers.get('content-type') ?? '').includes('application/json')) {
+      failures.push(`${base}: answered, but it isn't the LifeLog server`);
+      continue;
     }
     if (res.status === 401) throw new ServerError('Server rejected the API token.');
     if (!res.ok) throw new ServerError(`Server error ${res.status}`);

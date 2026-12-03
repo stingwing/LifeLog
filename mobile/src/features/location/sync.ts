@@ -39,7 +39,7 @@ async function doSync(): Promise<SyncResult> {
       const batch = await peek(BATCH);
       if (!batch.length) break;
       // Tries the Tailscale address and the home-network address; throws if neither accepts the batch.
-      await serverFetch(settings, '/api/points', {
+      const { res } = await serverFetch(settings, '/api/points', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -47,6 +47,9 @@ async function doSync(): Promise<SyncResult> {
           points: batch.map(({ id: _id, ...p }) => p),
         }),
       });
+      // Only stop sending these points once the server says it got every one of them.
+      const reply = (await res.json().catch(() => null)) as { received?: number } | null;
+      if (reply?.received !== batch.length) throw new Error('Server did not confirm the upload; will retry.');
       await markUploadedUpTo(batch[batch.length - 1].id);
       uploaded += batch.length;
       if (batch.length < BATCH) break;

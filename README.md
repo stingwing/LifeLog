@@ -159,6 +159,9 @@ Security → Developer Mode.)
 Alternative: `build --profile production` then `npx eas-cli@latest submit -p ios` to install via TestFlight.
 
 For Android: `npx eas-cli@latest build --platform android --profile preview` gives you an APK to install directly.
+The Timeline map on Android is Google Maps, which needs an API key (Maps SDK for Android, from Google Cloud):
+put it in `mobile/app.json` under `"android": { "config": { "googleMaps": { "apiKey": "…" } } }` before building.
+Without one the Timeline tab shows a note instead of the map.
 
 ### First run
 

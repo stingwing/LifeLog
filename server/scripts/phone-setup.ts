@@ -77,4 +77,10 @@ console.log('─'.repeat(60));
 console.log(`\nAlso saved to ${file}`);
 console.log('It contains your API token: delete it once your phone is set up.\n');
 if (!server) console.log('Note: no Tailscale address found, so the phone will only upload at home.');
-if (!home) console.log('Note: no home-network address (HOST in .env is 127.0.0.1), so the phone needs Tailscale.');
+if (!home) {
+  console.log(
+    host === '127.0.0.1' || host === 'localhost'
+      ? `Note: no home-network address (HOST in .env is ${host}, so the server only listens locally); the phone needs Tailscale.`
+      : 'Note: no private network address found on this machine; the phone needs Tailscale. Set LAN_URL in .env if this is wrong.',
+  );
+}
