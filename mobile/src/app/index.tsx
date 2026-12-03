@@ -11,6 +11,7 @@ import {
   stopTracking,
   type PermissionState,
 } from '../features/location/tracking';
+import { preferredUrl } from '../lib/server';
 import { getSettings } from '../lib/settings';
 import { Button, Card, Row, useTheme } from '../lib/ui';
 
@@ -65,7 +66,7 @@ export default function LocationScreen() {
       lastSyncOk: Number(lastSyncOk ?? 0),
       lastSyncError: lastSyncError ?? '',
       lastTaskError: lastTaskError ?? '',
-      serverUrl: settings.serverUrl,
+      serverUrl: await preferredUrl(settings),
     });
   }, []);
 
@@ -134,7 +135,7 @@ export default function LocationScreen() {
 
       <Text style={{ color: t.muted, fontSize: 13, marginTop: 8, lineHeight: 18 }}>
         Points are stored on the phone first and only deleted once your server confirms it has them, so being offline
-        or out of Tailscale range loses nothing.
+        or away from home loses nothing.
       </Text>
     </ScrollView>
   );

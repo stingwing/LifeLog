@@ -51,10 +51,28 @@ Open http://localhost:8787 on the Dell and paste the token when asked.
 
 (The iPhone needs HTTPS: iOS blocks plain `http://` to anything except local addresses.)
 
+### Also reach it on your home network (optional)
+
+The app can also upload straight over your home Wi-Fi, without Tailscale. Put both addresses in the app
+and it uses whichever one answers.
+
+1. In `server/.env` set `HOST=0.0.0.0` and restart the server. (Tailscale Serve keeps working.)
+2. Allow the port through Windows Firewall, for home ("Private") networks only. In an admin PowerShell:
+
+   ```powershell
+   New-NetFirewallRule -DisplayName "LifeLog 8787" -Direction Inbound -Protocol TCP -LocalPort 8787 -Profile Private -Action Allow
+   ```
+
+3. Reserve the Dell's IP address in your router so it doesn't change, then use
+   `http://<that-ip>:8787` as the **Home network address** in the app.
+
+On the home network the token travels unencrypted over your Wi-Fi, so only do this on a network you trust.
+
 ### Keep it running
 
-* **Windows Dell:** create a Task Scheduler task that runs at startup ("Run whether user is logged on or not"):
-  program `node`, arguments `--env-file=.env src/index.ts`, start in `…\LocationTracking\server`.
+* **Windows Dell:** create a Task Scheduler task that runs at startup ("Run whether user is logged on or not")
+  or at log on: program `node`, arguments `--env-file-if-exists=.env src/index.ts`, start in `…\LifeLog\server`.
+  Set it to restart on failure and not to stop after 3 days.
 * **Linux Dell:** use a systemd service with `WorkingDirectory=/path/to/server` and
   `ExecStart=/usr/bin/node --env-file=.env src/index.ts`, `Restart=always`.
 
@@ -144,7 +162,9 @@ For Android: `npx eas-cli@latest build --platform android --profile preview` giv
 
 ### First run
 
-1. **Settings** tab: enter the server address (`https://dell.your-tailnet.ts.net`) and the API token → *Test connection* → *Save*.
+1. **Settings** tab: enter the server address (`https://dell.your-tailnet.ts.net`), optionally the home network
+   address (`http://192.168.x.x:8787`), and the API token → *Test connection* (it checks each address) → *Save*.
+   If iOS asks to find devices on your local network, allow it.
 2. **Location** tab: *Start recording*, then allow **"Always"** when iOS asks (or in Settings → LifeLog → Location).
 3. Leave **Background App Refresh** on for LifeLog.
 

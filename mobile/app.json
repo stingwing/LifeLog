@@ -8,7 +8,11 @@
     "userInterfaceStyle": "automatic",
     "ios": {
       "supportsTablet": false,
-      "bundleIdentifier": "com.yourname.lifelog"
+      "bundleIdentifier": "com.yourname.lifelog",
+      "infoPlist": {
+        "NSAppTransportSecurity": { "NSAllowsLocalNetworking": true },
+        "NSLocalNetworkUsageDescription": "LifeLog uploads your location history to your own server on your home network."
+      }
     },
     "android": {
       "adaptiveIcon": {
