@@ -8,7 +8,7 @@ const MAX_SPEED_MS = 320;
 /**
  * Removes points that can't be right, keeping the stored data untouched:
  * - vague fixes (accuracy worse than 250 m),
- * - repeated timestamps,
+ * - repeated timestamps, and copies of the same fix (iOS sometimes hands one over more than once, a moment apart),
  * - "spikes": a point that jumps away and straight back (A → far away → next to A again),
  * - points that would need faster-than-a-plane travel from the previous good point.
  * Expects points sorted by time.
@@ -20,6 +20,7 @@ export function cleanRoute<T extends Fix>(points: T[]): T[] {
     const p = ok[i];
     const prev = out[out.length - 1];
     if (prev && p.ts <= prev.ts) continue;
+    if (prev && p.ts - prev.ts < 2000 && metres(prev, p) < 1) continue;
     if (prev) {
       const dt = (p.ts - prev.ts) / 1000;
       const d = metres(prev, p);

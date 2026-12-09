@@ -7,10 +7,11 @@ import * as Battery from 'expo-battery';
 import type { LocationObject } from 'expo-location';
 import * as Location from 'expo-location';
 import * as TaskManager from 'expo-task-manager';
+import { AppState } from 'react-native';
 import { metres } from '../../../../shared/geo.ts';
 import { applyZones } from '../../../../shared/privacy.ts';
 import { getZones } from '../history/store';
-import { enqueue, getKv, setKv, type HistoryPoint } from './queue';
+import { enqueue, getKv, logDiag, setKv, type HistoryPoint } from './queue';
 import { syncIfDue } from './sync';
 import {
   GEOFENCE_TASK,
@@ -28,9 +29,15 @@ const STILL_AFTER_MS = 10 * 60_000;
 /** In low-power mode fixes are coarse (Accuracy.Low); vaguer than this they can't show a move at all. */
 const COARSE_MAX_ACCURACY_M = 1500;
 
+// Each time iOS starts the app (often in the background, to hand over locations), note it: launches in the
+// middle of a drive mean the app had been stopped, which is what leaves gaps in recording.
+logDiag('launch', { state: AppState.currentState });
+
 TaskManager.defineTask<{ locations: LocationObject[] }>(LOCATION_TASK, async ({ data, error }) => {
+  const began = Date.now();
   if (error) {
     await setKv('lastTaskError', `${new Date().toISOString()} ${error.message}`);
+    await logDiag('error', error.message);
     return;
   }
   const locations = data?.locations ?? [];
@@ -67,7 +74,7 @@ TaskManager.defineTask<{ locations: LocationObject[] }>(LOCATION_TASK, async ({ 
     }
   }
   const zoneList = zones;
-  if (zoneList) await enqueue(raw.map((p) => applyZones(p, zoneList)).filter((p): p is HistoryPoint => p !== null));
+  const added = zoneList ? await enqueue(raw.map((p) => applyZones(p, zoneList)).filter((p): p is HistoryPoint => p !== null)) : 0;
 
   const latest = locations[locations.length - 1];
   await setKv('lastFix', String(latest.timestamp));
@@ -88,6 +95,15 @@ TaskManager.defineTask<{ locations: LocationObject[] }>(LOCATION_TASK, async ({ 
   }
 
   await syncIfDue();
+  await logDiag('batch', {
+    n: locations.length,
+    added,
+    from: locations[0].timestamp,
+    to: latest.timestamp,
+    mode: await trackingMode(),
+    state: AppState.currentState,
+    ms: Date.now() - began,
+  });
 });
 
 /**
@@ -134,6 +150,7 @@ async function adjustTracking(locations: LocationObject[], battery: number | nul
 TaskManager.defineTask<{ eventType: Location.GeofencingEventType }>(GEOFENCE_TASK, async ({ data, error }) => {
   if (error || data?.eventType !== Location.GeofencingEventType.Exit) return;
   try {
+    await logDiag('fence-exit', { state: AppState.currentState, tracking: await Location.hasStartedLocationUpdatesAsync(LOCATION_TASK) });
     if ((await getKv('trackingEnabled')) !== '1') return;
     if (!(await Location.hasStartedLocationUpdatesAsync(LOCATION_TASK))) {
       // We left the safety fence and tracking had been stopped by the OS (e.g. app swiped away): restart it.

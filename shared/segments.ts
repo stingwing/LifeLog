@@ -50,6 +50,38 @@ const MIN_STAY_MS = 5 * 60_000;
 /** The phone records little or nothing while you're still, so a gap this long means you were most likely staying. */
 const QUIET_MS = 10 * 60_000;
 
+/** Faster than this (m/s) is travelling, not pottering about at a place. */
+const MOVING_MS = 2.5;
+
+/**
+ * How fast you were going at point k: its own reading, or worked out from a neighbour close in time
+ * (only the one after it with `ahead`, so a speed seen after a gap isn't mixed up with the gap itself).
+ */
+function speedAt(p: Fix[], k: number, ahead = false): number | null {
+  const q = p[k];
+  if (!q) return null;
+  if (q.speed != null) return q.speed;
+  for (const r of ahead ? [p[k + 1]] : [p[k - 1], p[k + 1]]) {
+    const dt = r ? Math.abs(q.ts - r.ts) / 1000 : 0;
+    if (!r || dt <= 0 || dt > 120) continue;
+    return ahead && r.speed != null ? r.speed : metres(q, r) / dt;
+  }
+  return null;
+}
+
+const moving = (p: Fix[], k: number) => (speedAt(p, k) ?? 0) > MOVING_MS;
+
+/**
+ * Across a quiet gap between points k and k+1, does the stay belong with k (we stayed there, then left) rather
+ * than k+1 (the phone lost us on the way and we turn up there)? With k, unless we were travelling at k; if we
+ * were travelling at both, with whichever was slower (pulling in to park, rather than already driving off).
+ */
+function stayBefore(p: Fix[], k: number): boolean {
+  const a = speedAt(p, k) ?? 0;
+  const b = speedAt(p, k + 1, true) ?? 0;
+  return a <= MOVING_MS || (b > MOVING_MS && a <= b);
+}
+
 /** Turns a day of points into stays and trips (with legs and transport modes). Points must be sorted by time. */
 export function segmentDay(raw: Fix[], opts: SegmentOptions = {}): Segment[] {
   const p = cleanRoute(raw);
@@ -75,6 +107,8 @@ export function segmentDay(raw: Fix[], opts: SegmentOptions = {}): Segment[] {
     let n = 1;
     while (j + 1 < p.length) {
       const q = p[j + 1];
+      // A fix whose own (Doppler) speed says it was travelling is leaving, not staying.
+      if (q.speed != null && q.speed > MOVING_MS) break;
       if (metres({ lat: sLat / n, lon: sLon / n }, q) > STAY_RADIUS + Math.min(q.accuracy ?? 0, 50)) break;
       j++;
       sLat += q.lat;
@@ -83,23 +117,37 @@ export function segmentDay(raw: Fix[], opts: SegmentOptions = {}): Segment[] {
     }
     const c = { lat: sLat / n, lon: sLon / n };
 
-    // If the phone went quiet afterwards, we were most likely still here until shortly before the next point.
+    // We were most likely still here until shortly before the next point: we left in time to get there at the
+    // speed we were seen going. With no speed to go on, only a quiet phone (QUIET_MS) says we stayed on, and we
+    // left at walking pace if it's close, driving if not. But if we were travelling when the phone went quiet, it
+    // just lost track of us: we didn't stay here, and the stay belongs where we turn up next (see `start`).
     let end = p[j].ts;
     const next = p[j + 1];
-    if (next && next.ts - p[j].ts > QUIET_MS) {
+    const quiet = !!next && next.ts - p[j].ts > QUIET_MS;
+    if (next && (quiet ? stayBefore(p, j) : !moving(p, j))) {
       const d = metres(c, next);
-      const travelMs = (d / (d < 2000 ? 1.4 : 15)) * 1000;
-      end = Math.max(end, Math.min(next.ts - travelMs, next.ts));
+      const seen = speedAt(p, j + 1, true);
+      if (seen != null && seen > MOVING_MS) end = Math.max(end, next.ts - (d / seen) * 1000);
+      else if (quiet) end = Math.max(end, next.ts - (d / (d < 2000 ? 1.4 : 15)) * 1000);
     } else if (!next && opts.now != null && opts.now > end) {
       end = opts.now;
     }
 
-    if (end - p[i].ts >= MIN_STAY_MS) {
+    // Turning up here after the phone lost track of us mid-journey: we most likely arrived soon after, and
+    // stayed until now.
+    let start = p[i].ts;
+    const prev = p[i - 1];
+    if (prev && trip.length && start - prev.ts > QUIET_MS && !stayBefore(p, i - 1)) {
+      const v = Math.max(speedAt(p, i - 1) ?? 0, MOVING_MS);
+      start = Math.min(start, prev.ts + (metres(prev, c) / v) * 1000);
+    }
+
+    if (end - start >= MIN_STAY_MS) {
       if (trip.length) {
-        trip.push(p[i]);
+        trip.push({ ...p[i], ts: start });
         segs.push(makeTrip(trip));
       }
-      segs.push({ kind: 'stay', start: p[i].ts, end, ...c, points: n, placeId: null, placeName: null });
+      segs.push({ kind: 'stay', start, end, ...c, points: n, placeId: null, placeName: null });
       // The next trip starts where and when this stay ends.
       trip = [{ ...p[j], ts: end }];
       i = j + 1;

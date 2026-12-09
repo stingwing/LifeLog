@@ -1,7 +1,7 @@
 import * as Location from 'expo-location';
 import { Linking } from 'react-native';
 import { onFootOrBike } from '../motion';
-import { getKv, setKv } from './queue';
+import { getKv, logDiag, setKv } from './queue';
 
 export const LOCATION_TASK = 'lifelog-location';
 export const GEOFENCE_TASK = 'lifelog-geofence';
@@ -15,9 +15,10 @@ export const TRACKING_OPTIONS: Location.LocationTaskOptions = {
   distanceInterval: 25,
   // Android only: also take a point at least every 5 min when stationary.
   timeInterval: 5 * 60_000,
-  // Let the OS batch updates while in the background (saves battery).
-  deferredUpdatesInterval: 60_000,
-  deferredUpdatesDistance: 100,
+  // Hand fixes over in small batches while in the background. They wait in memory until then, so if iOS stops
+  // the app they're lost: a short wait keeps that loss small (it was 60 s / 100 m, which lost the end of drives).
+  deferredUpdatesInterval: 15_000,
+  deferredUpdatesDistance: 0,
   activityType: Location.ActivityType.Other,
   pausesUpdatesAutomatically: false,
   showsBackgroundLocationIndicator: false,
@@ -77,8 +78,8 @@ const MODE_OPTIONS: Record<TrackingMode, Location.LocationTaskOptions> = {
     accuracy: Location.Accuracy.High,
     distanceInterval: 10,
     // Shorter batches, so switching back when you get in a car or on a train happens sooner.
-    deferredUpdatesInterval: 30_000,
-    deferredUpdatesDistance: 50,
+    deferredUpdatesInterval: 10_000,
+    deferredUpdatesDistance: 0,
     activityType: Location.ActivityType.Fitness,
   },
   still: {
@@ -149,8 +150,10 @@ export async function startTracking(mode?: TrackingMode) {
 
 /** Switches how often/precisely we record, if it isn't already set that way. Starting again replaces the options. */
 export async function setTrackingMode(mode: TrackingMode) {
-  if ((await getKv('trackingMode')) === mode) return;
+  const from = await getKv('trackingMode');
+  if (from === mode) return;
   if ((await getKv('trackingEnabled')) !== '1') return;
+  await logDiag('mode', { from, to: mode });
   await startTracking(mode);
 }
 

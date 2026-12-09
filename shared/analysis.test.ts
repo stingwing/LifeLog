@@ -1,7 +1,7 @@
 // Run with: npm test (in server/). Uses Node's built-in test runner.
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import type { Fix } from './geo.ts';
+import { metres, type Fix } from './geo.ts';
 import { applyZones } from './privacy.ts';
 import { cleanRoute } from './route.ts';
 import { segmentDay, type Stay, type Trip } from './segments.ts';
@@ -111,6 +111,63 @@ test('a flight between two airports is a flight', () => {
     buildTransitIndex({ rail: [], airports: [{ lat: -27.38, lon: 153.12, name: 'BNE' }, { lat: -33.94, lon: 151.17, name: 'SYD' }] }),
   );
   assert.deepEqual(legs.map((l) => l.mode), ['flight']);
+});
+
+/**
+ * What really happened on a drive home: GPS every 2 s at ~60 km/h, then the phone lost track 1.1 km from home
+ * and recorded nothing more until the next afternoon, when you drove off again.
+ */
+function quietArrival() {
+  const pts: Fix[] = [];
+  const t0 = Date.UTC(2025, 0, 6, 4, 40);
+  const shop = { lat: HOME.lat - 0.016, lon: HOME.lon };
+  for (let k = 0; k < 3; k++) pts.push({ ts: t0 + k * 4 * MIN, ...shop, accuracy: 10, speed: 0 });
+  // Drive towards home: 16 m/s, a fix every 2 s, stopping 1.1 km short (0.01° of latitude ≈ 1.1 km).
+  const leave = t0 + 11 * MIN;
+  for (let k = 0; k <= 30; k++) pts.push({ ts: leave + k * 2000, lat: shop.lat + (0.006 * k) / 30, lon: HOME.lon, accuracy: 4, speed: 16 });
+  // The next afternoon: at home, then driving away.
+  const back = leave + 25 * 60 * MIN;
+  pts.push({ ts: back, lat: HOME.lat + 0.0005, lon: HOME.lon, accuracy: 4, speed: 0 });
+  for (let k = 1; k <= 30; k++) pts.push({ ts: back + 3 * MIN + k * 2000, lat: HOME.lat + 0.0005 + 0.0003 * k, lon: HOME.lon, accuracy: 4, speed: 16 });
+  return { pts, leave, back };
+}
+
+test('losing GPS mid-drive puts the stay where you turn up next, not on the road', () => {
+  const { pts, leave, back } = quietArrival();
+  const segs = segmentDay(pts);
+  assert.deepEqual(segs.map((s) => s.kind), ['stay', 'trip', 'stay', 'trip']);
+  const home = segs[2] as Stay;
+  assert.ok(metres(home, HOME) < 100, `home stay is ${Math.round(metres(home, HOME))} m from home`);
+  assert.ok(home.start < leave + 10 * MIN, 'arrived shortly after the phone lost track, not the next day');
+  assert.ok(home.end >= back);
+  const toHome = segs[1] as Trip;
+  assert.deepEqual([...new Set(toHome.legs.map((l) => l.mode))], ['driving'], 'no made-up walk');
+});
+
+test('leaving after a quiet stay goes at the speed you were next seen at, not walking pace', () => {
+  const t0 = Date.UTC(2025, 0, 6, 6);
+  const pts: Fix[] = [0, 2, 4, 6].map((m) => ({ ts: t0 + m * MIN, ...HOME, accuracy: 10, speed: 0 }));
+  // Five hours later the first fix is already 300 m away at driving speed.
+  const seen = t0 + 5 * 60 * MIN;
+  for (let k = 0; k < 20; k++) pts.push({ ts: seen + k * 2000, lat: HOME.lat + 0.0027 + 0.0003 * k, lon: HOME.lon, accuracy: 4, speed: 16 });
+  const [stay, trip] = segmentDay(pts) as [Stay, Trip];
+  assert.ok(seen - stay.end < 2 * MIN, `left ${Math.round((seen - stay.end) / 1000)} s before being seen`);
+  assert.deepEqual([...new Set(trip.legs.map((l) => l.mode))], ['driving']);
+});
+
+test('a few minutes of lost recording in the middle of a drive stays part of the drive', () => {
+  const t0 = Date.UTC(2025, 0, 6, 8);
+  const pts: Fix[] = [];
+  let lat = HOME.lat;
+  const drive = (from: number, n: number) => {
+    for (let k = 0; k < n; k++) { lat += 0.0003; pts.push({ ts: from + k * 2000, lat, lon: HOME.lon, accuracy: 4, speed: 16 }); }
+  };
+  drive(t0, 120);
+  // Nothing for 3.5 minutes, over which only ~300 m are covered: walking pace, going by the gap alone.
+  lat += 0.0027;
+  drive(t0 + 240_000 + 210_000, 120);
+  const legs = detectLegs(pts);
+  assert.deepEqual(legs.map((l) => l.mode), ['driving']);
 });
 
 test('without "now", the last arrival with nothing after it is not a stay yet', () => {

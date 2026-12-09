@@ -231,6 +231,19 @@ export function detectLegs(points: Fix[], labels: Activity[] = [], transit?: Tra
     return leg;
   });
 
+  // A leg whose speed comes only from a gap in recording (the phone lost track for a few minutes) says nothing
+  // about how you travelled: if the legs either side agree, it's more of the same, e.g. a drive, not a walk.
+  for (let k = 1; k < legs.length - 1; k++) {
+    const l = legs[k];
+    const [before, after] = [legs[k - 1], legs[k + 1]];
+    if (l.source !== 'speed' || before.mode !== after.mode) continue;
+    let gap = 0;
+    for (let i = 1; i < points.length; i++) {
+      if (points[i].ts > l.start && points[i - 1].ts < l.end) gap = Math.max(gap, Math.min(points[i].ts, l.end) - Math.max(points[i - 1].ts, l.start));
+    }
+    if (gap >= 0.75 * (l.end - l.start)) Object.assign(l, { mode: before.mode, confidence: Math.min(before.confidence, after.confidence), source: before.source });
+  }
+
   // Legs that ended up with the same mode are one leg.
   return legs.reduce<Leg[]>((acc, l) => {
     const last = acc[acc.length - 1];
