@@ -9,7 +9,7 @@ import type { Stay, Trip } from '../../../shared/segments.ts';
 import { formatDistance, formatDuration } from '../../../shared/summary.ts';
 import { MODE_COLOUR, MODE_ICON, MODE_LABEL, type Leg, type TransportMode } from '../../../shared/transport.ts';
 import { localDay } from '../features/history/analysis';
-import { ModeSheet, NameSheet } from '../features/history/components';
+import { DateSheet, ModeSheet, NameSheet } from '../features/history/components';
 import { pullLabels, pushCorrections, serverDay, syncPlaces, type DayAnalysis } from '../features/history/remote';
 import { shareTrack } from '../features/history/share';
 import { getPlaces, pendingBetween, saveZone, savePlace, setUserMode } from '../features/history/store';
@@ -59,6 +59,8 @@ export default function TimelineScreen() {
   const [cursorTs, setCursorTs] = useState<number | null>(null);
   const [legToFix, setLegToFix] = useState<Leg | null>(null);
   const [stayToName, setStayToName] = useState<Stay | null>(null);
+  const [picking, setPicking] = useState(false);
+  const [scrubbing, setScrubbing] = useState(false);
 
   const today = startOfDay(new Date());
   const isToday = day.getTime() === today.getTime();
@@ -169,17 +171,29 @@ export default function TimelineScreen() {
   }, [frame]);
 
   const [barWidth, setBarWidth] = useState(1);
-  const cursor = useMemo(() => {
-    if (cursorTs == null) return null;
-    const i = route.findIndex((p) => p.ts === cursorTs);
-    return i < 0 ? null : i;
+  // The bar runs on the clock, from the first point to the last, so an hour is the same width all day.
+  const first = route[0]?.ts ?? 0;
+  const span = Math.max(1, (route[route.length - 1]?.ts ?? 0) - first);
+  const at = useMemo(() => {
+    if (cursorTs == null || !route.length) return null;
+    // Nearest point to the chosen time.
+    let lo = 0;
+    let hi = route.length - 1;
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1;
+      if (route[mid].ts < cursorTs) lo = mid + 1;
+      else hi = mid;
+    }
+    if (lo > 0 && cursorTs - route[lo - 1].ts < route[lo].ts - cursorTs) lo--;
+    return route[lo];
   }, [route, cursorTs]);
   function scrub(e: GestureResponderEvent) {
     if (!route.length) return;
     const f = Math.min(1, Math.max(0, e.nativeEvent.locationX / barWidth));
-    setCursorTs(route[Math.round(f * (route.length - 1))].ts);
+    setCursorTs(first + f * span);
   }
-  const at = cursor != null ? route[cursor] : null;
+  const atStay = at ? stays.find((s) => at.ts >= s.start && at.ts <= s.end) : undefined;
+  const knobX = ((cursorTs ?? first) - first) / span;
 
   async function fixMode(mode: TransportMode) {
     const leg = legToFix;
@@ -246,13 +260,14 @@ export default function TimelineScreen() {
   const summary = analysis?.summary;
 
   return (
-    <ScrollView style={{ backgroundColor: t.bg }} contentContainerStyle={{ padding: 16 }}>
+    <ScrollView style={{ backgroundColor: t.bg }} contentContainerStyle={{ padding: 16 }} scrollEnabled={!scrubbing}>
       <View style={styles.nav}>
         <Pressable onPress={() => setDay(addDays(day, -1))} hitSlop={12}>
           <Text style={[styles.arrow, { color: t.accent }]}>‹</Text>
         </Pressable>
-        <Pressable onPress={() => setDay(today)} disabled={isToday}>
+        <Pressable onPress={() => setPicking(true)} hitSlop={12} style={styles.dayButton}>
           <Text style={[styles.day, { color: t.fg }]}>{title}</Text>
+          <Text style={{ color: t.accent, fontSize: 13 }}>▾</Text>
         </Pressable>
         <Pressable onPress={() => setDay(addDays(day, 1))} disabled={isToday} hitSlop={12}>
           <Text style={[styles.arrow, { color: t.accent, opacity: isToday ? 0.3 : 1 }]}>›</Text>
@@ -290,22 +305,39 @@ export default function TimelineScreen() {
 
       {route.length > 1 && (
         <View style={{ marginBottom: 16 }}>
+          {/* A tall touch area around a thin bar, so it's easy to grab; the page stops scrolling while you drag. */}
           <View
-            style={[styles.bar, { backgroundColor: t.line }]}
+            style={styles.track}
             onLayout={(e) => setBarWidth(e.nativeEvent.layout.width || 1)}
             onStartShouldSetResponder={() => true}
             onMoveShouldSetResponder={() => true}
-            onResponderGrant={scrub}
+            onStartShouldSetResponderCapture={() => true}
+            onResponderGrant={(e) => {
+              setScrubbing(true);
+              scrub(e);
+            }}
             onResponderMove={scrub}
+            onResponderRelease={() => setScrubbing(false)}
+            onResponderTerminate={() => setScrubbing(false)}
             onResponderTerminationRequest={() => false}>
-            {cursor != null && (
-              <View
-                style={[styles.knob, { backgroundColor: t.accent, left: (cursor / (route.length - 1)) * barWidth - 11 }]}
-              />
-            )}
+            <View pointerEvents="none" style={[styles.bar, { backgroundColor: t.line }]}>
+              <View style={[styles.fill, { backgroundColor: t.accent, width: knobX * barWidth }]} />
+            </View>
+            <View
+              pointerEvents="none"
+              style={[styles.knob, { backgroundColor: t.accent, left: knobX * barWidth - 11, opacity: at ? 1 : 0.5 }]}
+            />
           </View>
-          <Text style={{ color: t.muted, fontSize: 13, textAlign: 'center', marginTop: 6 }}>
-            {at ? `${time(at.ts)}${at.speed != null && at.speed > 0.5 ? ` · ${Math.round(at.speed * 3.6)} km/h` : ''}` : 'Drag along the bar to follow the day'}
+          <View style={styles.ends}>
+            <Text style={{ color: t.muted, fontSize: 12 }}>{time(first)}</Text>
+            <Text style={{ color: t.muted, fontSize: 12 }}>{time(first + span)}</Text>
+          </View>
+          <Text style={{ color: t.muted, fontSize: 13, textAlign: 'center', marginTop: 2 }}>
+            {at
+              ? atStay
+                ? `${time(at.ts)} · ${stayName(atStay)}`
+                : `${time(at.ts)}${at.speed != null && at.speed > 0.5 ? ` · ${Math.round(at.speed * 3.6)} km/h` : ''}`
+              : 'Drag along the bar to follow the day'}
           </Text>
         </View>
       )}
@@ -390,6 +422,16 @@ export default function TimelineScreen() {
         onSave={nameStay}
         onClose={() => setStayToName(null)}
       />
+      <DateSheet
+        visible={picking}
+        value={day}
+        max={today}
+        onPick={(d) => {
+          setPicking(false);
+          setDay(startOfDay(d));
+        }}
+        onClose={() => setPicking(false)}
+      />
     </ScrollView>
   );
 }
@@ -398,10 +440,14 @@ const styles = StyleSheet.create({
   nav: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginBottom: 12 },
   arrow: { fontSize: 34, paddingHorizontal: 12, lineHeight: 36 },
   day: { fontSize: 17, fontWeight: '600' },
+  dayButton: { flexDirection: 'row', alignItems: 'center', gap: 6, paddingVertical: 4, paddingHorizontal: 8 },
   mapWrap: { height: 380, borderRadius: 14, overflow: 'hidden', marginBottom: 16, borderWidth: StyleSheet.hairlineWidth },
   empty: { position: 'absolute', alignSelf: 'center', top: '45%', paddingHorizontal: 14, paddingVertical: 8, borderRadius: 10 },
-  bar: { height: 8, borderRadius: 4, marginVertical: 10, justifyContent: 'center' },
-  knob: { position: 'absolute', width: 22, height: 22, borderRadius: 11, borderWidth: 3, borderColor: '#fff' },
+  track: { height: 44, justifyContent: 'center' },
+  bar: { height: 6, borderRadius: 3, overflow: 'hidden' },
+  fill: { height: 6 },
+  knob: { position: 'absolute', top: 11, width: 22, height: 22, borderRadius: 11, borderWidth: 3, borderColor: '#fff' },
+  ends: { flexDirection: 'row', justifyContent: 'space-between' },
   item: { flexDirection: 'row', gap: 10, paddingVertical: 10, borderBottomWidth: StyleSheet.hairlineWidth },
   when: { width: 62, fontSize: 13, paddingTop: 2, fontVariant: ['tabular-nums'] },
   what: { fontSize: 15, fontWeight: '600', marginBottom: 2 },
