@@ -1,6 +1,6 @@
 import * as Location from 'expo-location';
 import { Linking } from 'react-native';
-import { setKv } from './queue';
+import { getKv, setKv } from './queue';
 
 export const LOCATION_TASK = 'lifelog-location';
 export const GEOFENCE_TASK = 'lifelog-geofence';
@@ -52,9 +52,55 @@ export async function isTracking() {
   return Location.hasStartedLocationUpdatesAsync(LOCATION_TASK);
 }
 
-export async function startTracking() {
-  await Location.startLocationUpdatesAsync(LOCATION_TASK, TRACKING_OPTIONS);
+/**
+ * normal: while moving (settings above).
+ * still: you've stayed put for 10 minutes. Coarse, infrequent updates; the 200 m safety geofence and any
+ *   clear move switch back to normal straight away.
+ * saver: battery under 20% and not charging. Coarse updates even while moving; routes are rougher.
+ */
+export type TrackingMode = 'normal' | 'still' | 'saver';
+
+const MODE_OPTIONS: Record<TrackingMode, Location.LocationTaskOptions> = {
+  normal: TRACKING_OPTIONS,
+  still: {
+    ...TRACKING_OPTIONS,
+    accuracy: Location.Accuracy.Low,
+    distanceInterval: 100,
+    timeInterval: 15 * 60_000,
+    deferredUpdatesInterval: 10 * 60_000,
+    deferredUpdatesDistance: 250,
+  },
+  saver: {
+    ...TRACKING_OPTIONS,
+    accuracy: Location.Accuracy.Low,
+    distanceInterval: 100,
+    timeInterval: 10 * 60_000,
+    deferredUpdatesInterval: 5 * 60_000,
+    deferredUpdatesDistance: 500,
+  },
+};
+
+export const TRACKING_MODE_TEXT: Record<TrackingMode, string> = {
+  normal: 'Normal',
+  still: 'Low power (staying put)',
+  saver: 'Battery saver (battery low)',
+};
+
+export async function startTracking(mode: TrackingMode = 'normal') {
+  await Location.startLocationUpdatesAsync(LOCATION_TASK, MODE_OPTIONS[mode]);
   await setKv('trackingEnabled', '1');
+  await setKv('trackingMode', mode);
+}
+
+/** Switches how often/precisely we record, if it isn't already set that way. Starting again replaces the options. */
+export async function setTrackingMode(mode: TrackingMode) {
+  if ((await getKv('trackingMode')) === mode) return;
+  if ((await getKv('trackingEnabled')) !== '1') return;
+  await startTracking(mode);
+}
+
+export async function trackingMode(): Promise<TrackingMode> {
+  return ((await getKv('trackingMode')) as TrackingMode | null) ?? 'normal';
 }
 
 export async function stopTracking() {

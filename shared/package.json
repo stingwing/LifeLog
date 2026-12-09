@@ -1,0 +1,6 @@
+{
+  "name": "lifelog-shared",
+  "private": true,
+  "type": "module",
+  "description": "Plain TypeScript used by both the server (Node runs it directly) and the app (Metro bundles it). No dependencies, no Node or React Native APIs."
+}

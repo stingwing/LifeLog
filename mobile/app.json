@@ -10,8 +10,11 @@
       "supportsTablet": false,
       "bundleIdentifier": "com.yourname.lifelog",
       "infoPlist": {
-        "NSAppTransportSecurity": { "NSAllowsLocalNetworking": true },
-        "NSLocalNetworkUsageDescription": "LifeLog uploads your location history to your own server on your home network."
+        "NSAppTransportSecurity": {
+          "NSAllowsLocalNetworking": true
+        },
+        "NSLocalNetworkUsageDescription": "LifeLog uploads your location history to your own server on your home network.",
+        "NSMotionUsageDescription": "LifeLog uses motion data to tell whether you were walking, cycling or in a vehicle on each trip. It stays on your phone and your own server."
       }
     },
     "android": {
@@ -40,7 +43,8 @@
           "isAndroidBackgroundLocationEnabled": true,
           "isAndroidForegroundServiceEnabled": true
         }
-      ]
+      ],
+      "expo-sharing"
     ],
     "scheme": "lifelog"
   }

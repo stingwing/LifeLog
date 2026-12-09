@@ -7,9 +7,18 @@ import * as Battery from 'expo-battery';
 import type { LocationObject } from 'expo-location';
 import * as Location from 'expo-location';
 import * as TaskManager from 'expo-task-manager';
-import { enqueue, getKv, setKv } from './queue';
+import { metres } from '../../../../shared/geo.ts';
+import { applyZones } from '../../../../shared/privacy.ts';
+import { getZones } from '../history/store';
+import { enqueue, getKv, setKv, type HistoryPoint } from './queue';
 import { syncIfDue } from './sync';
-import { GEOFENCE_TASK, LOCATION_TASK, moveSafetyFence, startTracking } from './tracking';
+import { GEOFENCE_TASK, LOCATION_TASK, moveSafetyFence, setTrackingMode, startTracking, trackingMode } from './tracking';
+
+/** Staying within this distance for STILL_AFTER_MS switches to low-power tracking. */
+const STILL_RADIUS_M = 100;
+const STILL_AFTER_MS = 10 * 60_000;
+/** In low-power mode fixes are coarse (Accuracy.Low); vaguer than this they can't show a move at all. */
+const COARSE_MAX_ACCURACY_M = 1500;
 
 TaskManager.defineTask<{ locations: LocationObject[] }>(LOCATION_TASK, async ({ data, error }) => {
   if (error) {
@@ -20,23 +29,38 @@ TaskManager.defineTask<{ locations: LocationObject[] }>(LOCATION_TASK, async ({ 
   if (!locations.length) return;
 
   let battery: number | null = null;
+  let charging = false;
   try {
     const b = await Battery.getBatteryLevelAsync();
     battery = b >= 0 ? b : null;
+    const state = await Battery.getBatteryStateAsync();
+    charging = state === Battery.BatteryState.CHARGING || state === Battery.BatteryState.FULL;
   } catch {}
 
-  await enqueue(
-    locations.map((l) => ({
-      ts: l.timestamp,
-      lat: l.coords.latitude,
-      lon: l.coords.longitude,
-      accuracy: l.coords.accuracy,
-      altitude: l.coords.altitude,
-      speed: l.coords.speed != null && l.coords.speed >= 0 ? l.coords.speed : null,
-      heading: l.coords.heading != null && l.coords.heading >= 0 ? l.coords.heading : null,
-      battery,
-    })),
-  );
+  const raw: HistoryPoint[] = locations.map((l) => ({
+    ts: l.timestamp,
+    lat: l.coords.latitude,
+    lon: l.coords.longitude,
+    accuracy: l.coords.accuracy,
+    altitude: l.coords.altitude,
+    speed: l.coords.speed != null && l.coords.speed >= 0 ? l.coords.speed : null,
+    heading: l.coords.heading != null && l.coords.heading >= 0 ? l.coords.heading : null,
+    battery,
+  }));
+
+  // Private zones are applied before anything is stored or uploaded. If they can't be read, this batch is
+  // dropped rather than stored unfiltered.
+  let zones: Awaited<ReturnType<typeof getZones>> | null = null;
+  for (let attempt = 0; attempt < 2 && !zones; attempt++) {
+    try {
+      zones = await getZones();
+    } catch (e) {
+      if (attempt) await setKv('lastTaskError', `zones: ${(e as Error).message} (points skipped)`).catch(() => {});
+    }
+  }
+  const zoneList = zones;
+  if (zoneList) await enqueue(raw.map((p) => applyZones(p, zoneList)).filter((p): p is HistoryPoint => p !== null));
+
   const latest = locations[locations.length - 1];
   await setKv('lastFix', String(latest.timestamp));
 
@@ -49,27 +73,64 @@ TaskManager.defineTask<{ locations: LocationObject[] }>(LOCATION_TASK, async ({ 
     await setKv('lastTaskError', `fence: ${(e as Error).message}`);
   }
 
+  try {
+    await adjustTracking(locations, battery, charging);
+  } catch (e) {
+    await setKv('lastTaskError', `mode: ${(e as Error).message}`);
+  }
+
   await syncIfDue();
 });
 
+/**
+ * Battery-aware tracking: drop to coarse, infrequent updates when you've stayed put or the battery is low,
+ * and go back to normal as soon as you clearly move.
+ */
+async function adjustTracking(locations: LocationObject[], battery: number | null, charging: boolean) {
+  const current = await trackingMode();
+  const low = battery != null && !charging && (current === 'saver' ? battery < 0.25 : battery < 0.2);
+  if (low) return setTrackingMode('saver');
+  if (current === 'saver') {
+    // Battery is fine again. Saver's coarse fixes say nothing about staying put, so start the check afresh.
+    await setKv('stillAnchor', 'null');
+    return setTrackingMode('normal');
+  }
+
+  // Where we've been since `anchor.ts`, within STILL_RADIUS_M. In normal mode only fairly precise fixes count;
+  // in still mode fixes are coarse, so accept them and only count a move clearly beyond their accuracy.
+  const coarse = current === 'still';
+  let anchor = JSON.parse((await getKv('stillAnchor')) ?? 'null') as { lat: number; lon: number; ts: number } | null;
+  let moved = false;
+  for (const l of locations) {
+    const acc = l.coords.accuracy ?? 0;
+    if (acc > (coarse ? COARSE_MAX_ACCURACY_M : STILL_RADIUS_M)) continue;
+    const here = { lat: l.coords.latitude, lon: l.coords.longitude };
+    if (!anchor || metres(anchor, here) > STILL_RADIUS_M + (coarse ? acc : Math.min(acc, 50))) {
+      anchor = { ...here, ts: l.timestamp };
+      moved = true;
+    }
+  }
+  if (anchor) await setKv('stillAnchor', JSON.stringify(anchor));
+
+  const latest = locations[locations.length - 1];
+  if (moved && current !== 'normal') return setTrackingMode('normal');
+  if (anchor && latest.timestamp - anchor.ts >= STILL_AFTER_MS) return setTrackingMode('still');
+}
+
 TaskManager.defineTask<{ eventType: Location.GeofencingEventType }>(GEOFENCE_TASK, async ({ data, error }) => {
   if (error || data?.eventType !== Location.GeofencingEventType.Exit) return;
-  // We left the safety fence. If tracking was stopped by the OS (e.g. app swiped away), restart it.
   try {
-    if ((await getKv('trackingEnabled')) === '1' && !(await Location.hasStartedLocationUpdatesAsync(LOCATION_TASK))) {
+    if ((await getKv('trackingEnabled')) !== '1') return;
+    if (!(await Location.hasStartedLocationUpdatesAsync(LOCATION_TASK))) {
+      // We left the safety fence and tracking had been stopped by the OS (e.g. app swiped away): restart it.
       await startTracking();
       await setKv('lastRelaunch', String(Date.now()));
+    } else if ((await trackingMode()) === 'still') {
+      // We were in low-power mode and have now left: back to normal, and start a new "still" check.
+      await setKv('stillAnchor', 'null');
+      await setTrackingMode('normal');
     }
   } catch (e) {
     await setKv('lastTaskError', `relaunch: ${(e as Error).message}`);
   }
 });
-
-function metres(a: { lat: number; lon: number }, b: { lat: number; lon: number }) {
-  const R = 6371000;
-  const r = Math.PI / 180;
-  const dLat = (b.lat - a.lat) * r;
-  const dLon = (b.lon - a.lon) * r;
-  const h = Math.sin(dLat / 2) ** 2 + Math.cos(a.lat * r) * Math.cos(b.lat * r) * Math.sin(dLon / 2) ** 2;
-  return 2 * R * Math.asin(Math.sqrt(h));
-}

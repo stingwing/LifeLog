@@ -9,7 +9,10 @@ import {
   requestPermissions,
   startTracking,
   stopTracking,
+  trackingMode,
+  TRACKING_MODE_TEXT,
   type PermissionState,
+  type TrackingMode,
 } from '../features/location/tracking';
 import { Button, Card, Row, useTheme } from '../lib/ui';
 
@@ -22,6 +25,8 @@ interface Status {
   lastSyncError: string;
   lastTaskError: string;
   stored: number;
+  mode: TrackingMode;
+  extrasError: string;
 }
 
 const PERMISSION_TEXT: Record<PermissionState, string> = {
@@ -46,7 +51,7 @@ export default function LocationScreen() {
   const [busy, setBusy] = useState(false);
 
   const refresh = useCallback(async () => {
-    const [tracking, permission, queued, lastFix, lastSyncOk, lastSyncError, lastTaskError, history] = await Promise.all([
+    const [tracking, permission, queued, lastFix, lastSyncOk, lastSyncError, lastTaskError, history, mode, extrasError] = await Promise.all([
       isTracking(),
       permissionState(),
       queueSize(),
@@ -55,6 +60,8 @@ export default function LocationScreen() {
       getKv('lastSyncError'),
       getKv('lastTaskError'),
       historyStats(),
+      trackingMode(),
+      getKv('lastExtrasError'),
     ]);
     setS({
       tracking,
@@ -65,6 +72,8 @@ export default function LocationScreen() {
       lastSyncOk: Number(lastSyncOk ?? 0),
       lastSyncError: lastSyncError ?? '',
       lastTaskError: lastTaskError ?? '',
+      mode,
+      extrasError: extrasError ?? '',
     });
   }, []);
 
@@ -117,6 +126,7 @@ export default function LocationScreen() {
       <Card>
         <Row label="Recording" value={s.tracking ? 'On' : 'Off'} tone={s.tracking ? 'ok' : 'danger'} />
         <Row label="Permission" value={PERMISSION_TEXT[s.permission]} tone={s.permission === 'ok' ? 'ok' : 'danger'} />
+        {s.tracking && <Row label="Tracking" value={TRACKING_MODE_TEXT[s.mode]} />}
         <Row label="Last location" value={ago(s.lastFix)} />
       </Card>
 
@@ -125,6 +135,7 @@ export default function LocationScreen() {
         <Row label="Waiting to upload" value={String(s.queued)} />
         <Row label="Last upload" value={ago(s.lastSyncOk)} />
         {!!s.lastSyncError && <Row label="Upload problem" value={s.lastSyncError} tone="danger" />}
+        {!!s.extrasError && <Row label="Sync note" value={s.extrasError} />}
         {!!s.lastTaskError && <Row label="Background note" value={s.lastTaskError} />}
       </Card>
 

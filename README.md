@@ -15,6 +15,25 @@
 * The server is Node 24 + SQLite (built in) + Express. Your data is one file you can copy.
 * Duplicate points are ignored, so re-uploading or re-importing is always safe.
 
+### What it shows you
+
+* **Stays and trips.** Each day is split into places you stayed ("Home, 6:02 pm to 8:15 am") and trips between them.
+* **How you travelled.** Each trip is split into legs (walk → train → walk) with a mode: walking, running,
+  cycling, driving, bus, train, ferry or flight. In order of trust, the mode comes from your own correction,
+  Google's label (imported history), railway/airport maps, the iPhone's motion sensors, or speed. Tap a leg
+  to correct it.
+* **Named places.** Name a stay (Home, Work…) and every visit there gets the name. Places you keep going
+  back to are suggested for naming.
+* **Summaries, search and heatmap** (website): distance and time by mode for each day, "when was I last here?",
+  "all bike rides in March", and a map of everywhere you've been.
+* **Private zones** (app): areas where points are blurred or not recorded at all, applied on the phone.
+* **Export and backup:** GPX/KML from the app and website, a one-tap copy of the phone's data, and server
+  backups with a warning when the newest one is old.
+
+The stay/trip/mode logic is in `shared/`, plain TypeScript that both the server and the app use, so they always
+agree. The phone works it out from its own data when offline; when the server is reachable (and every point of
+the day is uploaded) it shows the server's version, which also knows railways, airports and addresses.
+
 ---
 
 ## 1. Server on the Dell
@@ -82,9 +101,40 @@ On the home network the token travels unencrypted over your Wi-Fi, so only do th
 npm run backup
 ```
 
-This writes a safe copy to `server/backups/` and keeps the newest 30. Schedule it daily, and
-copy that folder somewhere other than the Dell (OneDrive, a USB drive, a NAS).
-**One copy is not a backup.**
+This writes a safe copy to `server/backups/` and keeps the newest 30. **One copy is not a backup**: set
+`BACKUP_COPY_DIR` in `.env` to a folder that isn't only on the Dell (a OneDrive folder, a NAS share, a USB
+drive) and each backup is copied there too.
+
+Schedule it daily. On Windows, in PowerShell (change the folder to where `server` is):
+
+```powershell
+schtasks /Create /TN "LifeLog backup" /SC DAILY /ST 03:00 /TR "cmd /c cd /d C:\Projects\LocationTracking\server && npm run backup >> backups\backup.log 2>&1"
+```
+
+On Linux, a cron line such as `0 3 * * * cd /path/to/server && npm run backup`.
+
+The website and the app's Settings tab show when the newest backup was made and warn when it's more than
+3 days old (or there are none).
+
+### Trains and flights: railway and airport map (optional)
+
+Speed alone can't tell a train from a car. Download the railway lines and airports for your area from
+OpenStreetMap once:
+
+```powershell
+npm run fetch-transit
+```
+
+With no area given it uses the area covered by your last 90 days of points. For a different area, give
+south,west,north,east in degrees, e.g. `npm run fetch-transit -- -27.8,152.7,-27.2,153.4`. This sends only the
+area's corners to overpass-api.de. It saves `data/transit.json`, which the server picks up automatically. Run it
+again for a new area (each run replaces the file).
+
+### Street addresses for unnamed places (optional, off by default)
+
+Set `GEOCODE=nominatim` in `.env` to show street addresses for stays you haven't named. This sends each unnamed
+stay's position, rounded to about 100 m, to OpenStreetMap's nominatim.openstreetmap.org (at most one request a
+second). Addresses are cached in the database, so each spot is only looked up once.
 
 ### Import your old Google history
 
@@ -100,6 +150,11 @@ Get whichever export you can, then pass the files or folder to the importer:
 npm run import-google -- "C:\path\to\Takeout\Location History"
 ```
 
+Besides the points, the importer keeps the trips Google labelled with how you were moving (walking, driving,
+train, flight…) in an `activities` table, readable at `GET /api/activities?from=&to=`. `Records.json` has no
+trips, so it only gives points. Re-import exports you've already imported to pick up their labels; points
+already in the database are skipped.
+
 ---
 
 ## 2. The app (mobile/)
@@ -111,7 +166,17 @@ version from Windows using Expo's cloud build service (EAS). Location is a self-
 ### Free option: SideStore (no Apple Developer account)
 
 `.github/workflows/ios-ipa.yml` builds an unsigned `LifeLog.ipa` on a GitHub macOS runner and attaches it
-to a GitHub Release. Run it from the repo's Actions tab, or:
+to a GitHub Release. It runs by itself when you push a version tag, and the release is named after the tag:
+
+```powershell
+git tag v1.1
+```
+
+```powershell
+git push origin v1.1
+```
+
+Or run it by hand from the repo's Actions tab, or:
 
 ```powershell
 gh workflow run ios-ipa.yml
@@ -175,6 +240,18 @@ Without one the Timeline tab shows a note instead of the map.
 3. Leave **Background App Refresh** on for LifeLog.
 4. Optional: **Settings → Copy full history to this phone** to also keep older history (or Google imports)
    from the server on the phone. The **Timeline** tab shows any day on a map, even offline.
+5. Optional (iPhone): **Settings → Turn on motion detection**, and allow Motion & Fitness when iOS asks. This
+   makes walking/cycling/driving much more reliable than guessing from speed.
+
+### Using the Timeline
+
+* Routes are coloured by how you travelled; the list under the map shows each stay and trip.
+* Tap a trip's leg → **Change** to correct the mode (e.g. it was a bus, not a car). Corrections go to the server
+  and win over everything else, on the phone and the website.
+* Tap a stay to **name the place**, or to make it a **private zone**. Private zones are also in Settings, where
+  you can add one where you are now, switch it between *blur* and *don't record*, or remove it.
+* **Share GPX / KML** exports the day. **Settings → Export and backup** exports the last 7 or 30 days or
+  everything, and **Back up this phone's data** makes a complete copy to save in Files or iCloud Drive.
 
 ### How background tracking works (and its limits)
 
@@ -185,6 +262,10 @@ Without one the Timeline tab shows a note instead of the map.
   geofence around your last position: iOS relaunches the app when you leave it, and the app restarts
   tracking. This is the part most worth checking on a real phone (kill the app, go for a drive, check the
   timeline). The *Background note* row on the Location tab shows any background errors.
+* **Battery-aware:** after 10 minutes in one spot, tracking drops to coarse, infrequent updates; leaving the
+  200 m geofence or a clear move switches it straight back. Below 20% battery (and not charging) it stays
+  coarse even while moving, so routes are rougher until you charge. The *Tracking* row on the Location tab
+  shows which mode it's in.
 * Android: there's a persistent "Recording your location history" notification; Android requires it.
 
 ---
@@ -192,14 +273,45 @@ Without one the Timeline tab shows a note instead of the map.
 ## Project layout
 
 ```
+shared/                 plain TypeScript used by both server and app (no dependencies)
+  segments.ts           a day's points → stays and trips
+  transport.ts          splitting trips into legs, working out the mode, Google's labels
+  route.ts              removing bad points, smoothing lines for drawing
+  places.ts, privacy.ts named places, visits, private zones
+  summary.ts, export.ts day summaries, GPX/KML
+  transit.ts            railway/airport matching
+  analysis.test.ts      tests (run with npm test in server/)
 server/
   src/index.ts          API + static site
   src/db.ts             SQLite schema and queries
+  src/analysis.ts       a day's stays/trips/summary, place suggestions
   src/google.ts         parses all Google export formats
-  scripts/              import-google, backup, phone-setup
+  src/geocode.ts        optional street addresses (Nominatim)
+  scripts/              import-google, backup, phone-setup, fetch-transit
   public/index.html     timeline website (Leaflet + OpenStreetMap)
 mobile/
   src/app/              screens (Expo Router tabs)
   src/features/location tracking, background tasks, offline queue, upload
+  src/features/history  stays/trips on the phone, places, corrections, zones, export
+  src/features/motion   the iPhone's motion-sensor history (native code in modules/motion-activity)
   src/lib/              settings (Keychain), shared UI
 ```
+
+Checks: `npm test` and `npm run typecheck` in `server/`; `npm run typecheck` in `mobile/`.
+
+### API
+
+All under `/api`, with `Authorization: Bearer <API_TOKEN>`. Times are epoch milliseconds; a day is its local
+midnight to the next.
+
+| | |
+|---|---|
+| `POST /points`, `GET /points?from&to` | upload / read points |
+| `GET /day?from&to` | stays, trips with legs and modes, summary |
+| `GET /summary?from&to`, `GET /trips?from&to&mode` | per-day summaries; trips (optionally one mode), up to ~13 months |
+| `GET /visits?lat&lon&radius` | visits near a spot, newest first |
+| `GET /heatmap?from&to&cell` | point counts on a grid |
+| `GET /places`, `POST /places`, `GET /places/suggestions?tz` | named places (newest change wins); spots worth naming |
+| `GET /activities?from&to`, `POST /activities`, `PUT /activities/user` | mode labels; motion readings; your corrections |
+| `GET /export.gpx`, `GET /export.kml` | exports |
+| `GET /stats`, `GET /days?tz` | totals and last backup; days with data |

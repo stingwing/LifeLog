@@ -42,11 +42,33 @@ function db() {
     await d.execAsync(`
       CREATE INDEX IF NOT EXISTS location_queue_ts ON location_queue (ts);
       CREATE INDEX IF NOT EXISTS location_queue_pending ON location_queue (uploaded, id);
+      CREATE INDEX IF NOT EXISTS location_queue_lat ON location_queue (lat);
+
+      -- Named places, shared with the server. dirty = changed here and not yet sent.
+      CREATE TABLE IF NOT EXISTS places (
+        id TEXT PRIMARY KEY, name TEXT NOT NULL, lat REAL NOT NULL, lon REAL NOT NULL, radius REAL NOT NULL,
+        updated INTEGER NOT NULL, deleted INTEGER NOT NULL DEFAULT 0, dirty INTEGER NOT NULL DEFAULT 0
+      );
+      -- Transport-mode labels: user (your corrections), google-import, phone-motion. dirty as above.
+      CREATE TABLE IF NOT EXISTS activities (
+        id INTEGER PRIMARY KEY, start_ts INTEGER NOT NULL, end_ts INTEGER NOT NULL, mode TEXT NOT NULL,
+        raw_type TEXT NOT NULL, confidence REAL, source TEXT NOT NULL, dirty INTEGER NOT NULL DEFAULT 0,
+        UNIQUE (source, start_ts, end_ts)
+      );
+      CREATE INDEX IF NOT EXISTS activities_start ON activities (start_ts);
+      -- Private zones: only ever on this phone.
+      CREATE TABLE IF NOT EXISTS zones (
+        id TEXT PRIMARY KEY, name TEXT NOT NULL, lat REAL NOT NULL, lon REAL NOT NULL, radius REAL NOT NULL,
+        action TEXT NOT NULL
+      );
     `);
     return d;
   })();
   return dbPromise;
 }
+
+/** The phone's database, for the other features that keep data here. */
+export const database = db;
 
 export async function enqueue(points: HistoryPoint[]) {
   if (!points.length) return;

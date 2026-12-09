@@ -1,11 +1,15 @@
 # Builds an unsigned LifeLog .ipa on a GitHub macOS runner, for sideloading with SideStore.
 # SideStore re-signs it with your Apple ID when you install it, so no Apple Developer account is needed.
-# Run it from the Actions tab (or `gh workflow run ios-ipa.yml`). The .ipa is attached to a GitHub
-# Release named "ios-<run number>" and also kept as a workflow artifact.
+# It runs when you push a version tag (git tag v1.2, then git push origin v1.2): the .ipa is attached to a
+# GitHub Release named after the tag. You can also run it by hand from the Actions tab
+# (or `gh workflow run ios-ipa.yml`); that release is named "ios-<run number>". Either way the .ipa is also
+# kept as a workflow artifact.
 name: iOS IPA (SideStore)
 
 on:
   workflow_dispatch:
+  push:
+    tags: ["v*"]
 
 permissions:
   contents: write
@@ -70,8 +74,10 @@ jobs:
       - name: Publish release
         env:
           GH_TOKEN: ${{ github.token }}
+          # A tag push publishes under that tag; a manual run under "ios-<run number>".
+          TAG: ${{ github.ref_type == 'tag' && github.ref_name || format('ios-{0}', github.run_number) }}
         run: |
-          gh release create "ios-${{ github.run_number }}" LifeLog.ipa \
-            --title "LifeLog iOS build ${{ github.run_number }}" \
+          gh release create "$TAG" LifeLog.ipa \
+            --title "LifeLog iOS $TAG" \
             --notes "Unsigned build of ${{ github.sha }} for SideStore." \
             --repo "${{ github.repository }}"

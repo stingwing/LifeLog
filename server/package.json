@@ -11,10 +11,18 @@
     "dev": "node --watch --env-file-if-exists=.env src/index.ts",
     "import-google": "node --env-file-if-exists=.env scripts/import-google.ts",
     "backup": "node --env-file-if-exists=.env scripts/backup.ts",
-    "phone-setup": "node --env-file-if-exists=.env scripts/phone-setup.ts"
+    "phone-setup": "node --env-file-if-exists=.env scripts/phone-setup.ts",
+    "typecheck": "tsc --noEmit",
+    "test": "node --test ../shared/*.test.ts",
+    "fetch-transit": "node --env-file-if-exists=.env scripts/fetch-transit.ts"
   },
   "dependencies": {
     "express": "^5.1.0",
     "leaflet": "^1.9.4"
+  },
+  "devDependencies": {
+    "@types/express": "^5.0.6",
+    "@types/node": "^24.19.4",
+    "typescript": "~6.0.3"
   }
 }

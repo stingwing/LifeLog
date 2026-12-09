@@ -1,13 +1,37 @@
 import * as Clipboard from 'expo-clipboard';
 import * as DocumentPicker from 'expo-document-picker';
 import { File } from 'expo-file-system';
-import { useEffect, useState } from 'react';
+import * as Location from 'expo-location';
+import { useFocusEffect } from 'expo-router';
+import { useCallback, useEffect, useState } from 'react';
 import { Alert, ScrollView, StyleSheet, Text, TextInput } from 'react-native';
+import { newId } from '../../../shared/places.ts';
+import type { PrivateZone } from '../../../shared/privacy.ts';
+import { syncMotion } from '../features/history/remote';
+import { shareDatabaseBackup, shareTrack } from '../features/history/share';
+import { deleteZone, getZones, saveZone } from '../features/history/store';
 import { downloadAll } from '../features/location/history';
-import { fetchWithTimeout } from '../lib/server';
+import { motionAvailable, motionPermission } from '../features/motion';
+import { fetchWithTimeout, serverFetch } from '../lib/server';
 import { getSettings, saveSettings, serverUrls, type ServerSettings } from '../lib/settings';
 import { parseSetupBlock, setupProblem } from '../lib/setupBlock';
-import { Button, Card, useTheme } from '../lib/ui';
+import { Button, Card, Row, useTheme } from '../lib/ui';
+
+const DAY = 86_400_000;
+
+function backupText(ts: number | null | undefined) {
+  if (!ts) return 'No backups found';
+  const days = Math.floor((Date.now() - ts) / DAY);
+  return days < 1 ? 'Today' : `${days} day${days > 1 ? 's' : ''} ago`;
+}
+
+const MOTION_TEXT: Record<string, string> = {
+  authorized: 'On',
+  notDetermined: 'Not turned on yet',
+  denied: 'Off (see below)',
+  restricted: 'Not allowed on this phone',
+  unavailable: 'Not available on this phone',
+};
 
 /** Checks each address on its own, so you can see which ones work from where you are now. */
 async function checkAddresses(s: ServerSettings): Promise<{ ok: boolean; report: string }> {
@@ -24,7 +48,7 @@ async function checkAddresses(s: ServerSettings): Promise<{ ok: boolean; report:
         if (res.status === 401) return `✗ ${url}\n   reachable, but the token is wrong`;
         if (!res.ok) return `✗ ${url}\n   server error ${res.status}`;
         const stats = await res.json();
-        return `✓ ${url}\n   ${stats.total} points stored`;
+        return `✓ ${url}\n   ${stats.total} points stored · last backup: ${backupText(stats.lastBackup)}`;
       } catch (e) {
         return `✗ ${url}\n   ${(e as Error).message}`;
       }
@@ -39,9 +63,28 @@ export default function SettingsScreen() {
   const [busy, setBusy] = useState(false);
   const [progress, setProgress] = useState('');
 
+  const [zones, setZones] = useState<PrivateZone[]>([]);
+  const [motion, setMotion] = useState(motionPermission());
+  const [lastBackup, setLastBackup] = useState<number | null | undefined>(undefined);
+
   useEffect(() => {
     getSettings().then(setS);
   }, []);
+
+  useFocusEffect(
+    useCallback(() => {
+      getZones().then(setZones);
+      setMotion(motionPermission());
+      (async () => {
+        try {
+          const { res } = await serverFetch(await getSettings(), '/api/stats', {}, 8_000);
+          setLastBackup(((await res.json()) as { lastBackup: number | null }).lastBackup);
+        } catch {
+          setLastBackup(undefined);
+        }
+      })();
+    }, []),
+  );
 
   if (!s) return null;
 
@@ -108,6 +151,99 @@ export default function SettingsScreen() {
     } finally {
       setBusy(false);
       setProgress('');
+    }
+  }
+
+  async function addZoneHere() {
+    const perm = await Location.getForegroundPermissionsAsync();
+    if (!perm.granted) return Alert.alert('Location permission needed', 'Start recording on the Location tab first.');
+    let here: Location.LocationObject;
+    try {
+      here = await Location.getCurrentPositionAsync({ accuracy: Location.Accuracy.High });
+    } catch (e) {
+      return Alert.alert('Could not get your location', (e as Error).message);
+    }
+    const save = async (radius: number, action: PrivateZone['action']) => {
+      await saveZone({
+        id: newId(),
+        name: `Zone ${Math.max(0, ...zones.map((z) => Number(/^Zone (\d+)$/.exec(z.name)?.[1] ?? 0))) + 1}`,
+        lat: here.coords.latitude,
+        lon: here.coords.longitude,
+        radius,
+        action,
+      });
+      setZones(await getZones());
+    };
+    const pickAction = (radius: number) =>
+      Alert.alert('What should happen there?', 'Applies to new points from now on.', [
+        { text: 'Blur: record only that I was here', onPress: () => save(radius, 'blur') },
+        { text: "Don't record here at all", onPress: () => save(radius, 'skip') },
+        { text: 'Cancel', style: 'cancel' },
+      ]);
+    Alert.alert('Private zone around where you are now', 'How big?', [
+      { text: '150 m', onPress: () => pickAction(150) },
+      { text: '300 m', onPress: () => pickAction(300) },
+      { text: '600 m', onPress: () => pickAction(600) },
+      { text: 'Cancel', style: 'cancel' },
+    ]);
+  }
+
+  function zoneActions(z: PrivateZone) {
+    Alert.alert(z.name, `${z.radius} m · ${z.action === 'blur' ? 'blurred' : 'not recorded'}`, [
+      {
+        text: z.action === 'blur' ? "Change to: don't record" : 'Change to: blur',
+        onPress: async () => {
+          await saveZone({ ...z, action: z.action === 'blur' ? 'skip' : 'blur' });
+          setZones(await getZones());
+        },
+      },
+      {
+        text: 'Remove zone',
+        style: 'destructive',
+        onPress: async () => {
+          await deleteZone(z.id);
+          setZones(await getZones());
+        },
+      },
+      { text: 'Cancel', style: 'cancel' },
+    ]);
+  }
+
+  async function turnOnMotion() {
+    try {
+      await syncMotion();
+    } catch {
+      // Reading worked if permission was given; sending to the server can wait for the next upload.
+    }
+    const now = motionPermission();
+    setMotion(now);
+    if (now === 'denied') {
+      Alert.alert('Motion & Fitness is off', 'Turn it on in Settings → Privacy & Security → Motion & Fitness → LifeLog.');
+    }
+  }
+
+  async function exportDays(days: number | null) {
+    setBusy(true);
+    try {
+      const to = Date.now() + 60_000;
+      const from = days ? to - days * DAY : 0;
+      const n = await shareTrack(from, to, 'gpx', days ? `last-${days}-days` : 'everything');
+      if (!n) Alert.alert('Nothing to export', 'No points on this phone for that period.');
+    } catch (e) {
+      Alert.alert('Could not export', (e as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function backupPhone() {
+    setBusy(true);
+    try {
+      await shareDatabaseBackup();
+    } catch (e) {
+      Alert.alert('Could not back up', (e as Error).message);
+    } finally {
+      setBusy(false);
     }
   }
 
@@ -180,6 +316,55 @@ export default function SettingsScreen() {
         </Text>
         <Button title={progress || 'Copy full history to this phone'} kind="secondary" onPress={copyHistory} disabled={busy} />
       </Card>
+
+      <Text style={[styles.heading, { color: t.muted, marginTop: 16 }]}>HOW YOU TRAVELLED</Text>
+      <Card>
+        <Row label="Motion sensors" value={MOTION_TEXT[motion] ?? motion} tone={motion === 'authorized' ? 'ok' : undefined} />
+        <Text style={[label, { marginBottom: 10 }]}>
+          The phone's motion sensors tell walking, running, cycling and driving apart much better than speed alone,
+          using very little battery. LifeLog reads them now and then and sends them to your server with your points.
+          {motion === 'denied' ? '\n\nTurn it on in Settings → Privacy & Security → Motion & Fitness → LifeLog.' : ''}
+        </Text>
+        {motionAvailable() && motion === 'notDetermined' && (
+          <Button title="Turn on motion detection" kind="secondary" onPress={turnOnMotion} />
+        )}
+      </Card>
+
+      <Text style={[styles.heading, { color: t.muted, marginTop: 16 }]}>PRIVATE ZONES</Text>
+      <Card>
+        <Text style={[label, { marginBottom: 6 }]}>
+          Areas where your location is blurred (only "I was here" is kept) or not recorded at all. Applied on this
+          phone before anything is stored or uploaded; points already recorded stay as they are.
+        </Text>
+        {zones.map((z) => (
+          <Text key={z.id} onPress={() => zoneActions(z)} style={[styles.zone, { color: t.fg, borderColor: t.line }]}>
+            {z.action === 'blur' ? '🌫️' : '🚫'}  {z.name} · {z.radius} m · {z.action === 'blur' ? 'blurred' : 'not recorded'}
+          </Text>
+        ))}
+        <Button title="Add a zone where I am now" kind="secondary" onPress={addZoneHere} />
+      </Card>
+
+      <Text style={[styles.heading, { color: t.muted, marginTop: 16 }]}>EXPORT AND BACKUP</Text>
+      <Card>
+        <Text style={[label, { marginBottom: 10 }]}>
+          Share this phone's points as a GPX track (opens in most mapping and fitness apps). A single day can be
+          shared from the Timeline as GPX or KML.
+        </Text>
+        <Button title="Last 7 days" kind="secondary" onPress={() => exportDays(7)} disabled={busy} />
+        <Button title="Last 30 days" kind="secondary" onPress={() => exportDays(30)} disabled={busy} />
+        <Button title="Everything" kind="secondary" onPress={() => exportDays(null)} disabled={busy} />
+        <Text style={[label, { marginBottom: 10 }]}>
+          A complete copy of what's on this phone (points, places, zones), to save in Files or iCloud Drive.
+        </Text>
+        <Button title="Back up this phone's data" kind="secondary" onPress={backupPhone} disabled={busy} />
+        {lastBackup !== undefined && (
+          <Row
+            label="Server's last backup"
+            value={backupText(lastBackup)}
+            tone={lastBackup && Date.now() - lastBackup < 3 * DAY ? 'ok' : 'danger'}
+          />
+        )}
+      </Card>
     </ScrollView>
   );
 }
@@ -187,5 +372,6 @@ export default function SettingsScreen() {
 const styles = StyleSheet.create({
   heading: { fontSize: 13, marginBottom: 6, marginLeft: 4 },
   label: { fontSize: 13, marginTop: 12, marginBottom: 6, lineHeight: 18 },
+  zone: { fontSize: 15, paddingVertical: 10, borderBottomWidth: StyleSheet.hairlineWidth },
   input: { fontSize: 16, borderWidth: StyleSheet.hairlineWidth, borderRadius: 10, padding: 12, marginBottom: 4 },
 });

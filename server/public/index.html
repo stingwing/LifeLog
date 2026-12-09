@@ -6,45 +6,120 @@
   <title>My Timeline</title>
   <link rel="stylesheet" href="/vendor/leaflet/leaflet.css" />
   <style>
-    :root { color-scheme: light dark; --bg: #fff; --fg: #1d1d1f; --muted: #6e6e73; --line: #e5e5ea; --accent: #0a84ff; }
-    @media (prefers-color-scheme: dark) { :root { --bg: #1c1c1e; --fg: #f2f2f7; --muted: #98989d; --line: #38383a; } }
+    :root { color-scheme: light dark; --bg: #fff; --fg: #1d1d1f; --muted: #6e6e73; --line: #e5e5ea; --accent: #0a84ff; --warn: #b45309; --warn-bg: #fef3c7; }
+    @media (prefers-color-scheme: dark) { :root { --bg: #1c1c1e; --fg: #f2f2f7; --muted: #98989d; --line: #38383a; --warn: #fbbf24; --warn-bg: #3a2e12; } }
     * { box-sizing: border-box; }
     html, body { margin: 0; height: 100%; font: 15px/1.4 system-ui, -apple-system, Segoe UI, sans-serif; background: var(--bg); color: var(--fg); }
-    body { display: grid; grid-template-columns: 340px 1fr; height: 100dvh; }
+    body { display: grid; grid-template-columns: 370px 1fr; height: 100dvh; }
     aside { border-right: 1px solid var(--line); display: flex; flex-direction: column; min-height: 0; }
-    header { padding: 14px 16px; border-bottom: 1px solid var(--line); }
+    header { padding: 12px 16px 10px; border-bottom: 1px solid var(--line); }
     h1 { font-size: 17px; margin: 0 0 10px; }
-    .nav { display: flex; gap: 6px; }
-    .nav input { flex: 1; font: inherit; padding: 6px 8px; border: 1px solid var(--line); border-radius: 8px; background: transparent; color: inherit; }
+    h2 { font-size: 13px; color: var(--muted); font-weight: 600; margin: 14px 16px 6px; text-transform: uppercase; letter-spacing: .03em; }
+    .tabs { display: flex; gap: 4px; margin-bottom: 10px; }
+    .tabs button { flex: 1; }
+    .tabs button.on { background: var(--accent); border-color: var(--accent); color: #fff; }
+    .nav, .row { display: flex; gap: 6px; align-items: center; }
+    input, select { font: inherit; padding: 6px 8px; border: 1px solid var(--line); border-radius: 8px; background: transparent; color: inherit; min-width: 0; }
+    .nav input { flex: 1; }
     button { font: inherit; padding: 6px 10px; border: 1px solid var(--line); border-radius: 8px; background: transparent; color: inherit; cursor: pointer; }
     button:hover { border-color: var(--accent); }
+    button.link { border: 0; padding: 0; color: var(--accent); background: none; font-size: 13px; }
     .summary { color: var(--muted); font-size: 13px; margin-top: 8px; }
-    ol { list-style: none; margin: 0; padding: 8px 0; overflow: auto; flex: 1; }
+    .chips { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 6px; }
+    .chip { font-size: 12px; padding: 2px 8px; border-radius: 10px; color: #fff; }
+    .panel { overflow: auto; flex: 1; min-height: 0; }
+    ol { list-style: none; margin: 0; padding: 6px 0; }
     li { padding: 8px 16px; cursor: pointer; display: grid; grid-template-columns: 52px 1fr; gap: 8px; }
     li:hover { background: color-mix(in srgb, var(--accent) 10%, transparent); }
     li .t { color: var(--muted); font-variant-numeric: tabular-nums; font-size: 13px; }
     li .k { font-weight: 600; }
     li .d { color: var(--muted); font-size: 13px; }
+    .leg { display: flex; gap: 6px; align-items: center; font-size: 13px; margin-top: 3px; }
+    .leg select { padding: 1px 4px; font-size: 13px; }
+    .dot { width: 10px; height: 10px; border-radius: 50%; flex: none; }
+    .pad { padding: 8px 16px; }
+    .note { color: var(--muted); font-size: 13px; }
+    .warn { background: var(--warn-bg); color: var(--warn); font-size: 13px; padding: 8px 16px; border-bottom: 1px solid var(--line); }
     footer { padding: 10px 16px; border-top: 1px solid var(--line); display: flex; gap: 6px; flex-wrap: wrap; }
     #map { height: 100%; }
+    #map.picking { cursor: crosshair; }
     .empty { padding: 16px; color: var(--muted); }
+    [hidden] { display: none !important; }
     @media (max-width: 760px) { body { grid-template-columns: 1fr; grid-template-rows: 45dvh 1fr; } aside { order: 2; border-right: 0; border-top: 1px solid var(--line); } }
   </style>
 </head>
 <body>
   <aside>
+    <div class="warn" id="backupWarn" hidden></div>
     <header>
       <h1>My Timeline</h1>
-      <div class="nav">
-        <button id="prev" title="Previous day with data">‹</button>
-        <input type="date" id="day" />
-        <button id="next" title="Next day with data">›</button>
+      <div class="tabs">
+        <button data-tab="day" class="on">Day</button>
+        <button data-tab="places">Places</button>
+        <button data-tab="search">Search</button>
+        <button data-tab="heat">Heatmap</button>
       </div>
-      <div class="summary" id="summary">Loading…</div>
+      <div id="dayHead">
+        <div class="nav">
+          <button id="prev" title="Previous day with data">‹</button>
+          <input type="date" id="day" />
+          <button id="next" title="Next day with data">›</button>
+        </div>
+        <div class="summary" id="summary">Loading…</div>
+        <div class="chips" id="modeChips"></div>
+      </div>
     </header>
-    <ol id="stops"></ol>
+
+    <div class="panel" data-panel="day"><ol id="stops"></ol></div>
+
+    <div class="panel" data-panel="places" hidden>
+      <h2>Named places</h2>
+      <ol id="placeList"></ol>
+      <h2>Places you keep going to</h2>
+      <div class="pad note">Spots you've stayed at on several days in the last two months that don't have a name yet.</div>
+      <ol id="suggestList"></ol>
+    </div>
+
+    <div class="panel" data-panel="search" hidden>
+      <h2>When was I last here?</h2>
+      <div class="pad">
+        <div class="row">
+          <select id="visitPlace"><option value="">Pick a named place…</option></select>
+          <button id="pickOnMap">or click the map</button>
+        </div>
+        <div class="note" id="visitNote" style="margin-top:6px"></div>
+      </div>
+      <ol id="visitList"></ol>
+      <h2>Trips</h2>
+      <div class="pad">
+        <div class="row">
+          <select id="tripMode"><option value="">Any way</option></select>
+          <input type="month" id="tripMonth" />
+          <button id="tripGo">Find</button>
+        </div>
+        <div class="note" id="tripNote" style="margin-top:6px"></div>
+      </div>
+      <ol id="tripList"></ol>
+    </div>
+
+    <div class="panel" data-panel="heat" hidden>
+      <div class="pad">
+        <div class="row">
+          <select id="heatRange">
+            <option value="month">Last month</option>
+            <option value="year" selected>Last year</option>
+            <option value="all">All time</option>
+          </select>
+          <button id="heatGo">Show</button>
+        </div>
+        <p class="note">Everywhere you've been: the darker the square, the more time spent there.</p>
+        <div class="note" id="heatNote"></div>
+      </div>
+    </div>
+
     <footer>
       <button id="gpx">Download GPX</button>
+      <button id="kml">KML</button>
       <button id="latest">Latest</button>
       <button id="logout">Change token</button>
     </footer>
@@ -55,8 +130,16 @@
   <script>
     const DAY = 86400000;
     const $ = (id) => document.getElementById(id);
+    const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
     let token = localStorage.getItem('apiToken');
     let daysWithData = [];
+    let places = [];
+
+    const MODES = ['walking', 'running', 'cycling', 'driving', 'motorcycle', 'bus', 'train', 'ferry', 'flight', 'other', 'unknown'];
+    const MODE_LABEL = { walking: 'Walk', running: 'Run', cycling: 'Bike', driving: 'Drive', motorcycle: 'Motorbike', bus: 'Bus', train: 'Train', ferry: 'Ferry', flight: 'Flight', other: 'Other', unknown: 'Moving' };
+    const MODE_ICON = { walking: '🚶', running: '🏃', cycling: '🚲', driving: '🚗', motorcycle: '🏍️', bus: '🚌', train: '🚆', ferry: '⛴️', flight: '✈️', other: '•', unknown: '➜' };
+    const MODE_COLOUR = { walking: '#30b158', running: '#c2410c', cycling: '#0d9488', driving: '#0a84ff', motorcycle: '#4f46e5', bus: '#d97706', train: '#9333ea', ferry: '#0891b2', flight: '#e11d48', other: '#6b7280', unknown: '#6b7280' };
+    const SOURCE = { user: 'you set this', google: 'from Google', map: 'from the railway/airport map', motion: "from the phone's motion sensors", speed: 'guessed from speed' };
 
     function askToken() {
       const t = prompt('API token (API_TOKEN from the server .env):');
@@ -64,101 +147,173 @@
     }
     if (!token) askToken();
 
-    async function api(path) {
-      const r = await fetch(path, { headers: { Authorization: 'Bearer ' + token } });
+    async function api(path, init = {}) {
+      const r = await fetch(path, { ...init, headers: { Authorization: 'Bearer ' + token, ...(init.body ? { 'Content-Type': 'application/json' } : {}), ...init.headers } });
       if (r.status === 401) { askToken(); throw new Error('unauthorized'); }
       if (!r.ok) throw new Error(r.status + ' ' + r.statusText);
       return r;
     }
+    const getJson = async (path) => (await api(path)).json();
+    const send = async (path, method, body) => (await api(path, { method, body: JSON.stringify(body) })).json();
 
-    const map = L.map('map').setView([-27.47, 153.03], 11);
-    L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
-      maxZoom: 19, attribution: '&copy; OpenStreetMap contributors',
-    }).addTo(map);
+    const map = L.map('map', { preferCanvas: true }).setView([-27.47, 153.03], 11);
+    L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 19, attribution: '&copy; OpenStreetMap contributors' }).addTo(map);
     const layer = L.layerGroup().addTo(map);
 
-    // Fit the day's route, and refit if the map was hidden/zero-sized when it loaded or gets resized.
-    let dayBounds = null;
-    function fitDay() {
+    let bounds = null;
+    function fit() {
       map.invalidateSize();
-      if (dayBounds && map.getSize().x > 0) map.fitBounds(dayBounds, { padding: [30, 30], maxZoom: 17 });
+      if (bounds && map.getSize().x > 0) map.fitBounds(bounds, { padding: [30, 30], maxZoom: 17 });
     }
-    new ResizeObserver(fitDay).observe($('map'));
+    new ResizeObserver(fit).observe($('map'));
 
     const pad = (n) => String(n).padStart(2, '0');
     const isoDay = (d) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
     const fmtTime = (ts) => new Date(ts).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
-    const fmtDur = (ms) => { const m = Math.round(ms / 60000); return m < 60 ? `${m} min` : `${Math.floor(m / 60)} h ${m % 60} min`; };
-    function dayRange(iso) { const [y, m, d] = iso.split('-').map(Number); const from = new Date(y, m - 1, d).getTime(); return { from, to: new Date(y, m - 1, d + 1).getTime() }; }
+    const fmtDate = (ts) => new Date(ts).toLocaleDateString([], { weekday: 'short', day: 'numeric', month: 'short', year: 'numeric' });
+    const fmtDur = (ms) => { const m = Math.round(ms / 60000); return m < 60 ? `${m} min` : `${Math.floor(m / 60)} h${m % 60 ? ` ${m % 60} min` : ''}`; };
+    const fmtDist = (m) => m < 1000 ? `${Math.round(m)} m` : `${(m / 1000).toFixed(m < 10000 ? 1 : 0)} km`;
+    function dayRange(iso) { const [y, m, d] = iso.split('-').map(Number); return { from: new Date(y, m - 1, d).getTime(), to: new Date(y, m - 1, d + 1).getTime() }; }
+    const newId = () => crypto.randomUUID ? crypto.randomUUID() : Math.random().toString(16).slice(2) + Date.now().toString(16);
+    const stayName = (s) => s.placeName || s.address || `${s.lat.toFixed(4)}, ${s.lon.toFixed(4)}`;
 
-    function metres(a, b) {
-      const R = 6371000, r = Math.PI / 180;
-      const dLat = (b.lat - a.lat) * r, dLon = (b.lon - a.lon) * r;
-      const h = Math.sin(dLat / 2) ** 2 + Math.cos(a.lat * r) * Math.cos(b.lat * r) * Math.sin(dLon / 2) ** 2;
-      return 2 * R * Math.asin(Math.sqrt(h));
+    // ---- tabs ----
+    let tab = 'day';
+    function showTab(name) {
+      tab = name;
+      for (const b of document.querySelectorAll('.tabs button')) b.classList.toggle('on', b.dataset.tab === name);
+      for (const p of document.querySelectorAll('[data-panel]')) p.hidden = p.dataset.panel !== name;
+      $('dayHead').hidden = name !== 'day';
+      setPicking(false);
+      if (name === 'day') load($('day').value);
+      if (name === 'places') loadPlaces();
+      if (name === 'search') { layer.clearLayers(); fillPlaceSelect(); }
+      if (name === 'heat') loadHeat();
+    }
+    for (const b of document.querySelectorAll('.tabs button')) b.onclick = () => showTab(b.dataset.tab);
+
+    // ---- places ----
+    async function refreshPlaces() { places = (await getJson('/api/places')).filter((p) => !p.deleted); }
+    async function savePlace(p) { places = (await send('/api/places', 'POST', { places: [{ ...p, updated: Date.now() }] })).filter((x) => !x.deleted); }
+    async function nameSpot(lat, lon, suggested) {
+      const name = prompt('Name this place (e.g. Home, Work, Gym):', suggested || '');
+      if (!name || !name.trim()) return false;
+      await savePlace({ id: newId(), name: name.trim(), lat, lon, radius: 120 });
+      return true;
     }
 
-    // Group the day into stays (within 150 m for 10+ min) and moves between them.
-    function segment(points) {
-      const out = [];
-      let i = 0;
-      while (i < points.length) {
-        let j = i;
-        while (j + 1 < points.length && metres(points[i], points[j + 1]) < 150) j++;
-        const dur = points[j].ts - points[i].ts;
-        if (dur >= 10 * 60000) {
-          const slice = points.slice(i, j + 1);
-          const lat = slice.reduce((s, p) => s + p.lat, 0) / slice.length;
-          const lon = slice.reduce((s, p) => s + p.lon, 0) / slice.length;
-          out.push({ kind: 'stay', start: points[i].ts, end: points[j].ts, lat, lon });
-          i = j + 1;
-        } else {
-          const last = out[out.length - 1];
-          if (last && last.kind === 'move') { last.end = points[i].ts; last.dist += metres(points[i - 1] ?? points[i], points[i]); last.pts.push(points[i]); }
-          else out.push({ kind: 'move', start: points[i].ts, end: points[i].ts, dist: 0, pts: [points[i]] });
-          i++;
-        }
+    async function loadPlaces() {
+      layer.clearLayers();
+      await refreshPlaces();
+      const list = $('placeList');
+      list.innerHTML = places.length ? '' : '<div class="empty">No named places yet. Name a stay from the Day tab, or one of the suggestions below.</div>';
+      const pts = [];
+      for (const p of places) {
+        pts.push([p.lat, p.lon]);
+        L.circle([p.lat, p.lon], { radius: p.radius, color: '#ff9f0a' }).addTo(layer).bindTooltip(esc(p.name));
+        const li = document.createElement('li');
+        li.innerHTML = `<span class="t">📍</span><span><span class="k">${esc(p.name)}</span><br>
+          <button class="link" data-a="rename">Rename</button> · <button class="link" data-a="visits">Visits</button> · <button class="link" data-a="delete">Delete</button></span>`;
+        li.onclick = async (e) => {
+          const a = e.target.dataset?.a;
+          if (a === 'rename') { const n = prompt('New name:', p.name); if (n && n.trim()) { await savePlace({ ...p, name: n.trim() }); loadPlaces(); } return; }
+          if (a === 'delete') { if (confirm(`Delete "${p.name}"? Your history is kept; only the name goes.`)) { await savePlace({ ...p, deleted: true }); loadPlaces(); } return; }
+          if (a === 'visits') { showTab('search'); $('visitPlace').value = p.id; showVisits(p.lat, p.lon, p.radius, p.name); return; }
+          map.setView([p.lat, p.lon], 16);
+        };
+        list.appendChild(li);
       }
-      return out;
+      const sug = $('suggestList');
+      sug.innerHTML = '<div class="empty">Looking…</div>';
+      const suggestions = await getJson(`/api/places/suggestions?tz=${-new Date().getTimezoneOffset()}`);
+      sug.innerHTML = suggestions.length ? '' : '<div class="empty">Nothing new: everywhere you go often has a name.</div>';
+      for (const s of suggestions) {
+        pts.push([s.lat, s.lon]);
+        L.circleMarker([s.lat, s.lon], { radius: 8, color: '#8e8e93', fillOpacity: 0.5 }).addTo(layer);
+        const li = document.createElement('li');
+        li.innerHTML = `<span class="t">${s.days} days</span><span><span class="k">${esc(s.address || `${s.lat.toFixed(4)}, ${s.lon.toFixed(4)}`)}</span><br>
+          <span class="d">${fmtDur(s.totalMs)} in total · last ${fmtDate(s.last)}</span><br><button class="link" data-a="name">Name it</button></span>`;
+        li.onclick = async (e) => {
+          if (e.target.dataset?.a === 'name') { if (await nameSpot(s.lat, s.lon)) loadPlaces(); return; }
+          map.setView([s.lat, s.lon], 17);
+        };
+        sug.appendChild(li);
+      }
+      if (pts.length) { bounds = L.latLngBounds(pts); fit(); }
     }
 
+    // ---- day ----
+    let loadSeq = 0;
     async function load(iso) {
+      const seq = ++loadSeq;
       $('day').value = iso;
       history.replaceState(null, '', '#' + iso);
-      layer.clearLayers();
-      dayBounds = null;
-      $('stops').innerHTML = '';
       const { from, to } = dayRange(iso);
-      const points = await (await api(`/api/points?from=${from}&to=${to}`)).json();
-      if (!points.length) {
-        $('summary').textContent = 'No points recorded on this day.';
-        $('stops').innerHTML = '<div class="empty">Nothing here. Use ‹ › to jump to days with data.</div>';
+      const { segments, summary } = await getJson(`/api/day?from=${from}&to=${to}`);
+      if (seq !== loadSeq || tab !== 'day') return;
+      layer.clearLayers();
+      bounds = null;
+      $('stops').innerHTML = '';
+      $('modeChips').innerHTML = '';
+      if (!segments.length) {
+        $('summary').textContent = 'Nothing recorded on this day.';
+        $('stops').innerHTML = '<div class="empty">Use ‹ › to jump to days with data.</div>';
         return;
       }
-      const line = L.polyline(points.map((p) => [p.lat, p.lon]), { color: '#0a84ff', weight: 4, opacity: 0.8 }).addTo(layer);
-      L.circleMarker([points[0].lat, points[0].lon], { radius: 6, color: '#30d158', fillOpacity: 1 }).addTo(layer).bindTooltip('Start ' + fmtTime(points[0].ts));
-      const last = points[points.length - 1];
-      L.circleMarker([last.lat, last.lon], { radius: 6, color: '#ff453a', fillOpacity: 1 }).addTo(layer).bindTooltip('End ' + fmtTime(last.ts));
-      dayBounds = line.getBounds();
-      fitDay();
+      $('summary').textContent = `${fmtDist(summary.distance)} travelled · ${fmtDur(summary.movingMs)} moving` +
+        (summary.places.length ? ` · ${summary.places.length} place${summary.places.length > 1 ? 's' : ''}` : '');
+      for (const m of summary.byMode) {
+        const c = document.createElement('span');
+        c.className = 'chip';
+        c.style.background = MODE_COLOUR[m.mode];
+        c.textContent = `${MODE_ICON[m.mode]} ${fmtDist(m.distance)} · ${fmtDur(m.ms)}`;
+        $('modeChips').appendChild(c);
+      }
 
-      let dist = 0;
-      for (let k = 1; k < points.length; k++) dist += metres(points[k - 1], points[k]);
-      $('summary').textContent = `${points.length} points · ${(dist / 1000).toFixed(1)} km · ${fmtTime(points[0].ts)}–${fmtTime(last.ts)}`;
-
-      for (const s of segment(points)) {
+      const all = [];
+      for (const s of segments) {
         const li = document.createElement('li');
         if (s.kind === 'stay') {
-          const m = L.circleMarker([s.lat, s.lon], { radius: 9, color: '#ff9f0a', fillOpacity: 0.6 }).addTo(layer)
-            .bindTooltip(`${fmtTime(s.start)}–${fmtTime(s.end)} (${fmtDur(s.end - s.start)})`);
-          li.innerHTML = `<span class="t">${fmtTime(s.start)}</span><span><span class="k">Stayed ${fmtDur(s.end - s.start)}</span><br><span class="d">until ${fmtTime(s.end)} · ${s.lat.toFixed(4)}, ${s.lon.toFixed(4)}</span></span>`;
-          li.onclick = () => { map.setView([s.lat, s.lon], 16); m.openTooltip(); };
+          all.push([s.lat, s.lon]);
+          const m = L.circleMarker([s.lat, s.lon], { radius: 9, color: s.placeId ? '#ff9f0a' : '#8e8e93', fillOpacity: 0.6 }).addTo(layer)
+            .bindTooltip(`${esc(stayName(s))}<br>${fmtTime(s.start)}–${fmtTime(s.end)} (${fmtDur(s.end - s.start)})`);
+          const hint = !s.placeId && s.visits >= 3 ? `You've been here ${s.visits} times · ` : '';
+          li.innerHTML = `<span class="t">${fmtTime(s.start)}</span><span><span class="k">${esc(stayName(s))}</span><br>
+            <span class="d">${fmtDur(s.end - s.start)}, until ${fmtTime(s.end)}</span><br>
+            <span class="d">${hint}</span>${s.placeId ? '' : '<button class="link" data-a="name">Name this place</button> · '}<button class="link" data-a="visits">Other visits</button></span>`;
+          li.onclick = async (e) => {
+            const a = e.target.dataset?.a;
+            if (a === 'name') { if (await nameSpot(s.lat, s.lon)) load(iso); return; }
+            if (a === 'visits') { showTab('search'); showVisits(s.lat, s.lon, 120, stayName(s)); return; }
+            map.setView([s.lat, s.lon], 16); m.openTooltip();
+          };
         } else {
-          li.innerHTML = `<span class="t">${fmtTime(s.start)}</span><span><span class="k">Moving</span><br><span class="d">${(s.dist / 1000).toFixed(1)} km · ${fmtDur(s.end - s.start)}</span></span>`;
-          li.onclick = () => { if (s.pts.length > 1) map.fitBounds(L.latLngBounds(s.pts.map((p) => [p.lat, p.lon])), { padding: [30, 30] }); else map.setView([s.pts[0].lat, s.pts[0].lon], 16); };
+          const lines = [];
+          for (const l of s.legs) {
+            const pts = s.path.filter((p) => p.ts >= l.start && p.ts <= l.end).map((p) => [p.lat, p.lon]);
+            if (pts.length > 1) L.polyline(pts, { color: MODE_COLOUR[l.mode], weight: 5, opacity: 0.85 }).addTo(layer)
+              .bindTooltip(`${MODE_ICON[l.mode]} ${MODE_LABEL[l.mode]} · ${fmtDist(l.distance)} · ${fmtDur(l.end - l.start)}`);
+            lines.push(l);
+          }
+          for (const p of s.path) all.push([p.lat, p.lon]);
+          const legHtml = lines.map((l, i) => `<div class="leg"><span class="dot" style="background:${MODE_COLOUR[l.mode]}"></span>
+            <select data-leg="${i}" title="${esc(SOURCE[l.source] || '')}">${MODES.map((m) => `<option value="${m}" ${m === l.mode ? 'selected' : ''}>${MODE_ICON[m]} ${MODE_LABEL[m]}</option>`).join('')}</select>
+            <span class="d">${fmtDist(l.distance)} · ${fmtDur(l.end - l.start)}${l.source === 'user' ? ' · set by you' : ''}</span></div>`).join('');
+          li.innerHTML = `<span class="t">${fmtTime(s.start)}</span><span><span class="k">${lines.map((l) => MODE_ICON[l.mode]).join(' → ') || 'Moving'} ${fmtDist(s.distance)}</span>
+            <span class="d"> · ${fmtDur(s.end - s.start)}</span>${legHtml}</span>`;
+          for (const sel of li.querySelectorAll('select')) {
+            sel.onclick = (e) => e.stopPropagation();
+            sel.onchange = async () => {
+              const l = lines[Number(sel.dataset.leg)];
+              await send('/api/activities/user', 'PUT', { start: l.start, end: l.end, mode: sel.value });
+              load(iso);
+            };
+          }
+          li.onclick = () => { const pts = s.path.map((p) => [p.lat, p.lon]); if (pts.length > 1) map.fitBounds(L.latLngBounds(pts), { padding: [30, 30] }); };
         }
         $('stops').appendChild(li);
       }
+      if (all.length) { bounds = L.latLngBounds(all); fit(); }
     }
 
     function jump(dir) {
@@ -168,22 +323,109 @@
       if (target) load(target);
     }
 
+    // ---- search ----
+    function fillPlaceSelect() {
+      const sel = $('visitPlace');
+      const cur = sel.value;
+      sel.innerHTML = '<option value="">Pick a named place…</option>' + places.map((p) => `<option value="${esc(p.id)}">${esc(p.name)}</option>`).join('');
+      sel.value = cur;
+      $('tripMode').innerHTML = '<option value="">Any way</option>' + MODES.filter((m) => m !== 'unknown' && m !== 'other').map((m) => `<option value="${m}">${MODE_ICON[m]} ${MODE_LABEL[m]}</option>`).join('');
+    }
+    $('visitPlace').onchange = () => {
+      const p = places.find((x) => x.id === $('visitPlace').value);
+      if (p) showVisits(p.lat, p.lon, p.radius, p.name);
+    };
+    let picking = false;
+    function setPicking(on) { picking = on; $('map').classList.toggle('picking', on); $('pickOnMap').textContent = on ? 'click a spot on the map…' : 'or click the map'; }
+    $('pickOnMap').onclick = () => setPicking(!picking);
+    map.on('click', (e) => { if (picking) { setPicking(false); showVisits(e.latlng.lat, e.latlng.lng, 150, 'this spot'); } });
+
+    async function showVisits(lat, lon, radius, label) {
+      layer.clearLayers();
+      L.circle([lat, lon], { radius, color: '#ff9f0a' }).addTo(layer);
+      map.setView([lat, lon], 16);
+      $('visitNote').textContent = 'Searching…';
+      const visits = await getJson(`/api/visits?lat=${lat}&lon=${lon}&radius=${radius}`);
+      $('visitNote').textContent = visits.length
+        ? `${visits.length} visit${visits.length > 1 ? 's' : ''} to ${label}. Last: ${fmtDate(visits[0].start)}.`
+        : `No visits to ${label} found (visits under 3 minutes don't count).`;
+      const list = $('visitList');
+      list.innerHTML = '';
+      for (const v of visits.slice(0, 200)) {
+        const li = document.createElement('li');
+        li.innerHTML = `<span class="t">${fmtTime(v.start)}</span><span><span class="k">${fmtDate(v.start)}</span><br><span class="d">${fmtDur(v.end - v.start)}</span></span>`;
+        li.onclick = () => { showTab('day'); load(isoDay(new Date(v.start))); };
+        list.appendChild(li);
+      }
+    }
+
+    $('tripMonth').value = isoDay(new Date()).slice(0, 7);
+    $('tripGo').onclick = async () => {
+      const [y, m] = $('tripMonth').value.split('-').map(Number);
+      if (!y) return;
+      const from = new Date(y, m - 1, 1).getTime();
+      const to = new Date(y, m, 1).getTime();
+      const mode = $('tripMode').value;
+      $('tripNote').textContent = 'Searching…';
+      const trips = await getJson(`/api/trips?from=${from}&to=${to}${mode ? `&mode=${mode}` : ''}`);
+      const total = trips.reduce((s, t) => s + t.legs.reduce((a, l) => a + l.distance, 0), 0);
+      $('tripNote').textContent = trips.length ? `${trips.length} trip${trips.length > 1 ? 's' : ''}, ${fmtDist(total)}${mode ? ` (${MODE_ICON[mode]} ${MODE_LABEL[mode]})` : ''}.` : 'No trips found.';
+      const list = $('tripList');
+      list.innerHTML = '';
+      for (const t of trips) {
+        const li = document.createElement('li');
+        li.innerHTML = `<span class="t">${fmtTime(t.start)}</span><span><span class="k">${fmtDate(t.start)}</span><br>
+          <span class="d">${t.modes.map((x) => MODE_ICON[x]).join(' ')} ${fmtDist(t.distance)} · ${fmtDur(t.end - t.start)}</span></span>`;
+        li.onclick = () => { showTab('day'); load(isoDay(new Date(t.start))); };
+        list.appendChild(li);
+      }
+    };
+
+    // ---- heatmap ----
+    async function loadHeat() {
+      layer.clearLayers();
+      const now = Date.now();
+      const range = $('heatRange').value;
+      const from = range === 'month' ? now - 31 * DAY : range === 'year' ? now - 366 * DAY : 0;
+      const zoom = map.getZoom();
+      const cell = zoom >= 14 ? 0.0005 : zoom >= 12 ? 0.002 : zoom >= 9 ? 0.01 : 0.05;
+      $('heatNote').textContent = 'Loading…';
+      const cells = await getJson(`/api/heatmap?from=${from}&to=${now + DAY}&cell=${cell}`);
+      if (tab !== 'heat') return;
+      const max = Math.log(1 + Math.max(1, ...cells.map((c) => c.n)));
+      for (const c of cells) {
+        const a = 0.15 + 0.75 * (Math.log(1 + c.n) / max);
+        L.rectangle([[c.lat - cell / 2, c.lon - cell / 2], [c.lat + cell / 2, c.lon + cell / 2]], { stroke: false, fillColor: '#e11d48', fillOpacity: a }).addTo(layer);
+      }
+      $('heatNote').textContent = `${cells.length.toLocaleString()} squares of about ${Math.round(cell * 111000).toLocaleString()} m. Zoom in or out and press Show for finer or coarser squares.`;
+    }
+    $('heatGo').onclick = loadHeat;
+
+    // ---- footer ----
     $('day').onchange = () => load($('day').value);
     $('prev').onclick = () => jump(-1);
     $('next').onclick = () => jump(1);
-    $('latest').onclick = () => daysWithData.length && load(daysWithData[daysWithData.length - 1].day);
+    $('latest').onclick = () => { showTab('day'); daysWithData.length && load(daysWithData[daysWithData.length - 1].day); };
     $('logout').onclick = () => { askToken(); init(); };
-    $('gpx').onclick = async () => {
+    async function download(kind) {
       const { from, to } = dayRange($('day').value);
-      const blob = await (await api(`/api/export.gpx?from=${from}&to=${to}`)).blob();
-      const a = Object.assign(document.createElement('a'), { href: URL.createObjectURL(blob), download: `timeline-${$('day').value}.gpx` });
+      const blob = await (await api(`/api/export.${kind}?from=${from}&to=${to}`)).blob();
+      const a = Object.assign(document.createElement('a'), { href: URL.createObjectURL(blob), download: `timeline-${$('day').value}.${kind}` });
       a.click(); URL.revokeObjectURL(a.href);
-    };
+    }
+    $('gpx').onclick = () => download('gpx');
+    $('kml').onclick = () => download('kml');
 
     async function init() {
       try {
         const tz = -new Date().getTimezoneOffset();
-        daysWithData = await (await api(`/api/days?tz=${tz}`)).json();
+        const [days, stats] = await Promise.all([getJson(`/api/days?tz=${tz}`), getJson('/api/stats'), refreshPlaces()]);
+        daysWithData = days;
+        const warn = $('backupWarn');
+        const age = stats.lastBackup ? Date.now() - stats.lastBackup : null;
+        warn.hidden = age != null && age < 3 * DAY;
+        warn.textContent = age == null ? 'No backups found on the server. Run npm run backup (see the README).'
+          : `The newest backup is ${Math.floor(age / DAY)} days old. Check the scheduled backup task.`;
         const hash = location.hash.slice(1);
         const start = /^\d{4}-\d{2}-\d{2}$/.test(hash) ? hash : (daysWithData.at(-1)?.day ?? isoDay(new Date()));
         await load(start);

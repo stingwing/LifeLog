@@ -1,5 +1,6 @@
 import { serverFetch } from '../../lib/server';
 import { getSettings } from '../../lib/settings';
+import { syncExtras } from '../history/remote';
 import { getKv, markUploadedUpTo, peek, queueSize, setKv } from './queue';
 
 const BATCH = 500;
@@ -55,6 +56,8 @@ async function doSync(): Promise<SyncResult> {
       if (batch.length < BATCH) break;
     }
     await setKv('lastSyncOk', String(Date.now()));
+    // Places, mode corrections and motion readings ride along; their problems never fail the point upload.
+    await syncExtras();
     return record({ uploaded, remaining: await queueSize() });
   } catch (e) {
     return record({ uploaded, remaining: await queueSize(), error: (e as Error).message });
