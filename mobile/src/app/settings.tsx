@@ -13,7 +13,7 @@ import { deleteZone, getZones, saveZone } from '../features/history/store';
 import { downloadAll } from '../features/location/history';
 import { getAccuracyPrefs, setAccuracyPrefs, type AccuracyPrefs } from '../features/location/tracking';
 import { motionAvailable, motionPermission } from '../features/motion';
-import { fetchWithTimeout, serverFetch } from '../lib/server';
+import { fetchFrom, serverFetch } from '../lib/server';
 import { getSettings, saveSettings, serverUrls, type ServerSettings } from '../lib/settings';
 import { parseSetupBlock, setupProblem } from '../lib/setupBlock';
 import { Button, Card, Row, useTheme } from '../lib/ui';
@@ -41,12 +41,9 @@ async function checkAddresses(s: ServerSettings): Promise<{ ok: boolean; report:
   const lines = await Promise.all(
     urls.map(async (url) => {
       try {
-        const res = await fetchWithTimeout(
-          `${url}/api/stats`,
-          { headers: { Authorization: `Bearer ${s.apiToken.trim()}` } },
-          10_000,
-        );
+        const res = await fetchFrom(url, s, '/api/stats', {}, 10_000);
         if (res.status === 401) return `✗ ${url}\n   reachable, but the token is wrong`;
+        if (res.status === 429) return `✗ ${url}\n   too many wrong tokens recently: wait 10 minutes`;
         if (!res.ok) return `✗ ${url}\n   server error ${res.status}`;
         const stats = await res.json();
         return `✓ ${url}\n   ${stats.total} points stored · last backup: ${backupText(stats.lastBackup)}`;

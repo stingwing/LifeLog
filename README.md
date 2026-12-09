@@ -85,7 +85,12 @@ and it uses whichever one answers.
 3. Reserve the Dell's IP address in your router so it doesn't change, then use
    `http://<that-ip>:8787` as the **Home network address** in the app.
 
-On the home network the token travels unencrypted over your Wi-Fi, so only do this on a network you trust.
+The home address is plain HTTP, so the token never travels over it. Before sending anything there, the app
+asks the server to prove it knows the token (on another Wi-Fi network the same address could be someone else's
+device), and then signs each request with the token instead of sending it. The timeline page does the same when
+opened at the home address. Your location data itself is still unencrypted on the home Wi-Fi, so only do this on
+a network you trust. After 30 wrong tokens from one address in 10 minutes, the server refuses that address for
+the rest of the 10 minutes.
 
 ### Keep it running
 
@@ -302,12 +307,15 @@ mobile/
   src/lib/              settings (Keychain), shared UI
 ```
 
-Checks: `npm test` and `npm run typecheck` in `server/`; `npm run typecheck` in `mobile/`.
+Checks: `npm test` and `npm run typecheck` in `server/` (shared logic, plus the whole API over HTTP with a throwaway
+database); `npm test` and `npm run typecheck` in `mobile/` (Jest: server calls, uploads, setup block).
 
 ### API
 
-All under `/api`, with `Authorization: Bearer <API_TOKEN>`. Times are epoch milliseconds; a day is its local
-midnight to the next.
+All under `/api`, with `Authorization: Bearer <API_TOKEN>` (over HTTPS or from the server's own machine), or
+signed with the token over plain HTTP (`X-LifeLog-Time`, `X-LifeLog-Nonce`, `X-LifeLog-Signature`; see
+`shared/sign.js`). `GET /health?nonce=<32 hex digits>` answers with proof the server knows the token. Times are
+epoch milliseconds; a day is its local midnight to the next.
 
 | | |
 |---|---|

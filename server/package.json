@@ -13,7 +13,7 @@
     "backup": "node --env-file-if-exists=.env scripts/backup.ts",
     "phone-setup": "node --env-file-if-exists=.env scripts/phone-setup.ts",
     "typecheck": "tsc --noEmit",
-    "test": "node --test ../shared/*.test.ts",
+    "test": "node --test ../shared/*.test.ts test/*.test.ts",
     "fetch-transit": "node --env-file-if-exists=.env scripts/fetch-transit.ts"
   },
   "dependencies": {
