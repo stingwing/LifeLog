@@ -1,5 +1,6 @@
 import * as Location from 'expo-location';
 import { Linking } from 'react-native';
+import { onFootOrBike } from '../motion';
 import { getKv, setKv } from './queue';
 
 export const LOCATION_TASK = 'lifelog-location';
@@ -54,14 +55,32 @@ export async function isTracking() {
 
 /**
  * normal: while moving (settings above).
+ * high: while moving, with GPS ("Always use high accuracy" in Settings).
+ * active: GPS, a small distance filter and iOS's fitness filtering, while the motion sensors say you're
+ *   walking, running or cycling ("High accuracy on foot and by bike" in Settings).
  * still: you've stayed put for 10 minutes. Coarse, infrequent updates; the 200 m safety geofence and any
- *   clear move switch back to normal straight away.
+ *   clear move switch back straight away.
  * saver: battery under 20% and not charging. Coarse updates even while moving; routes are rougher.
+ *   This wins over both high-accuracy settings.
  */
-export type TrackingMode = 'normal' | 'still' | 'saver';
+export type TrackingMode = 'normal' | 'high' | 'active' | 'still' | 'saver';
 
 const MODE_OPTIONS: Record<TrackingMode, Location.LocationTaskOptions> = {
   normal: TRACKING_OPTIONS,
+  high: {
+    ...TRACKING_OPTIONS,
+    accuracy: Location.Accuracy.High,
+    distanceInterval: 15,
+  },
+  active: {
+    ...TRACKING_OPTIONS,
+    accuracy: Location.Accuracy.High,
+    distanceInterval: 10,
+    // Shorter batches, so switching back when you get in a car or on a train happens sooner.
+    deferredUpdatesInterval: 30_000,
+    deferredUpdatesDistance: 50,
+    activityType: Location.ActivityType.Fitness,
+  },
   still: {
     ...TRACKING_OPTIONS,
     accuracy: Location.Accuracy.Low,
@@ -82,11 +101,47 @@ const MODE_OPTIONS: Record<TrackingMode, Location.LocationTaskOptions> = {
 
 export const TRACKING_MODE_TEXT: Record<TrackingMode, string> = {
   normal: 'Normal',
+  high: 'High accuracy',
+  active: 'High accuracy (on foot or bike)',
   still: 'Low power (staying put)',
   saver: 'Battery saver (battery low)',
 };
 
-export async function startTracking(mode: TrackingMode = 'normal') {
+// ---- accuracy settings (kept in the database so the background task can read them) ----
+
+export interface AccuracyPrefs {
+  /** GPS whenever moving. */
+  alwaysHigh: boolean;
+  /** GPS while the motion sensors say walking, running or cycling (needs motion detection). */
+  highWhenActive: boolean;
+}
+
+export async function getAccuracyPrefs(): Promise<AccuracyPrefs> {
+  const [a, b] = await Promise.all([getKv('alwaysHighAccuracy'), getKv('highAccuracyWhenActive')]);
+  return { alwaysHigh: a === '1', highWhenActive: b === '1' };
+}
+
+/** Saves the settings and, if recording, applies them straight away (unless staying put or saving battery). */
+export async function setAccuracyPrefs(p: AccuracyPrefs) {
+  await setKv('alwaysHighAccuracy', p.alwaysHigh ? '1' : '0');
+  await setKv('highAccuracyWhenActive', p.highWhenActive ? '1' : '0');
+  const current = await trackingMode();
+  if (current !== 'still' && current !== 'saver') await setTrackingMode(await movingMode());
+}
+
+/** The mode to use while moving, given the accuracy settings and (if needed) what the motion sensors say. */
+export async function movingMode(): Promise<TrackingMode> {
+  const prefs = await getAccuracyPrefs();
+  if (prefs.highWhenActive) {
+    try {
+      if (await onFootOrBike()) return 'active';
+    } catch {}
+  }
+  return prefs.alwaysHigh ? 'high' : 'normal';
+}
+
+export async function startTracking(mode?: TrackingMode) {
+  mode ??= await movingMode();
   await Location.startLocationUpdatesAsync(LOCATION_TASK, MODE_OPTIONS[mode]);
   await setKv('trackingEnabled', '1');
   await setKv('trackingMode', mode);

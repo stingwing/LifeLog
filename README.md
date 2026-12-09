@@ -266,6 +266,11 @@ Without one the Timeline tab shows a note instead of the map.
   200 m geofence or a clear move switches it straight back. Below 20% battery (and not charging) it stays
   coarse even while moving, so routes are rougher until you charge. The *Tracking* row on the Location tab
   shows which mode it's in.
+* **High accuracy (optional, Settings → Recording accuracy):** *High accuracy on foot and by bike* switches to
+  GPS while the iPhone's motion sensors say you're walking, running or cycling (needs motion detection; it
+  takes a minute or two to switch, so the start of each walk is still coarse). *Always use high accuracy*
+  uses GPS whenever you're moving. Both use noticeably more battery while GPS is on; staying put and low
+  battery still drop to coarse updates.
 * Android: there's a persistent "Recording your location history" notification; Android requires it.
 
 ---

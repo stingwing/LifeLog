@@ -4,13 +4,14 @@ import { File } from 'expo-file-system';
 import * as Location from 'expo-location';
 import { useFocusEffect } from 'expo-router';
 import { useCallback, useEffect, useState } from 'react';
-import { Alert, ScrollView, StyleSheet, Text, TextInput } from 'react-native';
+import { Alert, ScrollView, StyleSheet, Switch, Text, TextInput, View } from 'react-native';
 import { newId } from '../../../shared/places.ts';
 import type { PrivateZone } from '../../../shared/privacy.ts';
 import { syncMotion } from '../features/history/remote';
 import { shareDatabaseBackup, shareTrack } from '../features/history/share';
 import { deleteZone, getZones, saveZone } from '../features/history/store';
 import { downloadAll } from '../features/location/history';
+import { getAccuracyPrefs, setAccuracyPrefs, type AccuracyPrefs } from '../features/location/tracking';
 import { motionAvailable, motionPermission } from '../features/motion';
 import { fetchWithTimeout, serverFetch } from '../lib/server';
 import { getSettings, saveSettings, serverUrls, type ServerSettings } from '../lib/settings';
@@ -66,10 +67,33 @@ export default function SettingsScreen() {
   const [zones, setZones] = useState<PrivateZone[]>([]);
   const [motion, setMotion] = useState(motionPermission());
   const [lastBackup, setLastBackup] = useState<number | null | undefined>(undefined);
+  const [accuracy, setAccuracy] = useState<AccuracyPrefs>({ alwaysHigh: false, highWhenActive: false });
 
   useEffect(() => {
     getSettings().then(setS);
+    getAccuracyPrefs().then(setAccuracy);
   }, []);
+
+  async function changeAccuracy(next: AccuracyPrefs) {
+    if (next.highWhenActive && !accuracy.highWhenActive && motionPermission() !== 'authorized') {
+      if (!motionAvailable()) {
+        return Alert.alert('Needs motion detection', 'Motion detection is only available on iPhone.');
+      }
+      if (motionPermission() === 'notDetermined') await turnOnMotion();
+      if (motionPermission() !== 'authorized') {
+        return Alert.alert(
+          'Needs motion detection',
+          'Allow Motion & Fitness for LifeLog (Settings → Privacy & Security → Motion & Fitness), then try again.',
+        );
+      }
+    }
+    setAccuracy(next);
+    try {
+      await setAccuracyPrefs(next);
+    } catch (e) {
+      Alert.alert('Could not change accuracy', (e as Error).message);
+    }
+  }
 
   useFocusEffect(
     useCallback(() => {
@@ -330,6 +354,34 @@ export default function SettingsScreen() {
         )}
       </Card>
 
+      <Text style={[styles.heading, { color: t.muted, marginTop: 16 }]}>RECORDING ACCURACY</Text>
+      <Card>
+        <Text style={[label, { marginBottom: 4 }]}>
+          Normally LifeLog uses Wi-Fi and mobile towers (accurate to roughly 50–100 m), which is light on the battery
+          and fine for driving. GPS (about 5–10 m) gives much cleaner walking and cycling routes but uses noticeably
+          more battery while it's on. Either way, accuracy drops while you stay put, and below 20% battery.
+        </Text>
+        <View style={[styles.switchRow, { borderColor: t.line }]}>
+          <View style={{ flex: 1 }}>
+            <Text style={{ color: t.fg, fontSize: 15 }}>High accuracy on foot and by bike</Text>
+            <Text style={{ color: t.muted, fontSize: 13 }}>
+              GPS while the motion sensors say you're walking, running or cycling. Switches over within a minute or two.
+            </Text>
+          </View>
+          <Switch
+            value={accuracy.highWhenActive}
+            onValueChange={(v) => changeAccuracy({ ...accuracy, highWhenActive: v })}
+          />
+        </View>
+        <View style={[styles.switchRow, { borderColor: t.line, borderBottomWidth: 0 }]}>
+          <View style={{ flex: 1 }}>
+            <Text style={{ color: t.fg, fontSize: 15 }}>Always use high accuracy</Text>
+            <Text style={{ color: t.muted, fontSize: 13 }}>GPS whenever you're moving, including driving. Uses the most battery.</Text>
+          </View>
+          <Switch value={accuracy.alwaysHigh} onValueChange={(v) => changeAccuracy({ ...accuracy, alwaysHigh: v })} />
+        </View>
+      </Card>
+
       <Text style={[styles.heading, { color: t.muted, marginTop: 16 }]}>PRIVATE ZONES</Text>
       <Card>
         <Text style={[label, { marginBottom: 6 }]}>
@@ -372,6 +424,7 @@ export default function SettingsScreen() {
 const styles = StyleSheet.create({
   heading: { fontSize: 13, marginBottom: 6, marginLeft: 4 },
   label: { fontSize: 13, marginTop: 12, marginBottom: 6, lineHeight: 18 },
+  switchRow: { flexDirection: 'row', alignItems: 'center', gap: 12, paddingVertical: 12, borderBottomWidth: StyleSheet.hairlineWidth },
   zone: { fontSize: 15, paddingVertical: 10, borderBottomWidth: StyleSheet.hairlineWidth },
   input: { fontSize: 16, borderWidth: StyleSheet.hairlineWidth, borderRadius: 10, padding: 12, marginBottom: 4 },
 });

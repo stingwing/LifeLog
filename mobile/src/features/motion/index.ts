@@ -33,6 +33,18 @@ export function motionPermission(): string {
   }
 }
 
+/**
+ * Whether the motion sensors say you're walking, running or cycling right now (the latest reading from the
+ * last 5 minutes, with at least medium confidence). False if motion detection isn't available or allowed.
+ */
+export async function onFootOrBike(): Promise<boolean> {
+  if (!native || !motionAvailable() || motionPermission() !== 'authorized') return false;
+  const now = Date.now();
+  const raw = await native.query(now - 5 * 60_000, now);
+  const latest = [...raw].reverse().find((r) => r.type !== 'unknown');
+  return !!latest && latest.confidence >= 1 && ['walking', 'running', 'cycling'].includes(latest.type);
+}
+
 /** iOS keeps 7 days; ask for a little less so the start isn't cut off. */
 export const MOTION_HISTORY_MS = 6.9 * 86_400_000;
 

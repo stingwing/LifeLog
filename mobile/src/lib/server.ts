@@ -32,15 +32,35 @@ export async function serverFetch(s: ServerSettings, path: string, init: Request
     // Our server always answers in JSON and never redirects. Anything else (a Wi-Fi sign-in page, some other
     // device at the same home address on a different network) isn't our server: try the next address.
     if (res.redirected || !(res.headers.get('content-type') ?? '').includes('application/json')) {
+      // Older servers answer requests they don't know with a web page. If /health answers like ours does,
+      // it is our server, just one without this feature yet.
+      if (res.status === 404 && !res.redirected && (await isLifeLog(base))) throw outdated(path);
       failures.push(`${base}: answered, but it isn't the LifeLog server`);
       continue;
     }
     if (res.status === 401) throw new ServerError('Server rejected the API token.');
+    if (res.status === 404) throw outdated(path);
     if (!res.ok) throw new ServerError(`Server error ${res.status}`);
     if (base !== last) await setKv('lastGoodUrl', base);
     return { res, base };
   }
   throw new Error(`Server not reachable. ${failures.join(' · ')}`);
+}
+
+function outdated(path: string) {
+  const name = path.split('?')[0];
+  return new ServerError(`The server is older than this app (it doesn't have ${name}). Update and restart it (see the README).`);
+}
+
+/** Whether a LifeLog server answers at this address (its /health reply is JSON with ok: true). */
+async function isLifeLog(base: string) {
+  try {
+    const res = await fetchWithTimeout(`${base}/health`, {}, 5_000);
+    if (!(res.headers.get('content-type') ?? '').includes('application/json')) return false;
+    return ((await res.json()) as { ok?: unknown })?.ok === true;
+  } catch {
+    return false;
+  }
 }
 
 

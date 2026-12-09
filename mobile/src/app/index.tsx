@@ -1,152 +1,410 @@
-import { router, useFocusEffect } from 'expo-router';
-import { useCallback, useState } from 'react';
-import { Alert, ScrollView, Text } from 'react-native';
-import { getKv, historyStats, queueSize } from '../features/location/queue';
-import { syncNow } from '../features/location/sync';
-import {
-  isTracking,
-  permissionState,
-  requestPermissions,
-  startTracking,
-  stopTracking,
-  trackingMode,
-  TRACKING_MODE_TEXT,
-  type PermissionState,
-  type TrackingMode,
-} from '../features/location/tracking';
+import Constants from 'expo-constants';
+import { useFocusEffect } from 'expo-router';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Alert, Platform, Pressable, ScrollView, StyleSheet, Text, View, type GestureResponderEvent } from 'react-native';
+import MapView, { Marker, Polyline } from 'react-native-maps';
+import { DEFAULT_PLACE_RADIUS, newId } from '../../../shared/places.ts';
+import { cleanRoute, smoothLine } from '../../../shared/route.ts';
+import type { Stay, Trip } from '../../../shared/segments.ts';
+import { formatDistance, formatDuration } from '../../../shared/summary.ts';
+import { MODE_COLOUR, MODE_ICON, MODE_LABEL, type Leg, type TransportMode } from '../../../shared/transport.ts';
+import { localDay } from '../features/history/analysis';
+import { ModeSheet, NameSheet } from '../features/history/components';
+import { pullLabels, pushCorrections, serverDay, syncPlaces, type DayAnalysis } from '../features/history/remote';
+import { shareTrack } from '../features/history/share';
+import { getPlaces, pendingBetween, saveZone, savePlace, setUserMode } from '../features/history/store';
+import { downloadRange } from '../features/location/history';
+import { pointsBetween, type HistoryPoint } from '../features/location/queue';
+import { ServerError } from '../lib/server';
 import { Button, Card, Row, useTheme } from '../lib/ui';
 
-interface Status {
-  tracking: boolean;
-  permission: PermissionState;
-  queued: number;
-  lastFix: number;
-  lastSyncOk: number;
-  lastSyncError: string;
-  lastTaskError: string;
-  stored: number;
-  mode: TrackingMode;
-  extrasError: string;
-}
+/** On Android the map is Google Maps, which crashes without an API key (app.json → android.config.googleMaps.apiKey). */
+const MAP_AVAILABLE = Platform.OS !== 'android' || !!Constants.expoConfig?.android?.config?.googleMaps?.apiKey;
 
-const PERMISSION_TEXT: Record<PermissionState, string> = {
-  ok: 'Always',
-  'needs-foreground': 'Not granted',
-  'needs-always': 'While using only',
-  denied: 'Denied',
+const SOURCE_TEXT: Record<Leg['source'], string> = {
+  user: 'set by you',
+  google: 'from Google',
+  map: 'from railway/airport map',
+  motion: 'from motion sensors',
+  speed: 'guessed from speed',
 };
 
-function ago(ts: number) {
-  if (!ts) return 'Never';
-  const s = Math.round((Date.now() - ts) / 1000);
-  if (s < 60) return `${s}s ago`;
-  if (s < 3600) return `${Math.round(s / 60)} min ago`;
-  if (s < 86400) return `${Math.round(s / 3600)} h ago`;
-  return new Date(ts).toLocaleString();
+function startOfDay(d: Date) {
+  return new Date(d.getFullYear(), d.getMonth(), d.getDate());
 }
 
-export default function LocationScreen() {
-  const t = useTheme();
-  const [s, setS] = useState<Status | null>(null);
-  const [busy, setBusy] = useState(false);
+function addDays(d: Date, n: number) {
+  // Via the calendar, not +24 h, so daylight-saving days still land on midnight.
+  return new Date(d.getFullYear(), d.getMonth(), d.getDate() + n);
+}
 
-  const refresh = useCallback(async () => {
-    const [tracking, permission, queued, lastFix, lastSyncOk, lastSyncError, lastTaskError, history, mode, extrasError] = await Promise.all([
-      isTracking(),
-      permissionState(),
-      queueSize(),
-      getKv('lastFix'),
-      getKv('lastSyncOk'),
-      getKv('lastSyncError'),
-      getKv('lastTaskError'),
-      historyStats(),
-      trackingMode(),
-      getKv('lastExtrasError'),
-    ]);
-    setS({
-      tracking,
-      permission,
-      queued,
-      stored: history.total,
-      lastFix: Number(lastFix ?? 0),
-      lastSyncOk: Number(lastSyncOk ?? 0),
-      lastSyncError: lastSyncError ?? '',
-      lastTaskError: lastTaskError ?? '',
-      mode,
-      extrasError: extrasError ?? '',
-    });
+/** A short reason for the note under the day. */
+function serverProblem(e: unknown) {
+  return e instanceof ServerError ? e.message : 'Server not reachable.';
+}
+
+const time = (ts: number) => new Date(ts).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+const stayName = (s: Stay) => s.placeName ?? s.address ?? `${s.lat.toFixed(4)}, ${s.lon.toFixed(4)}`;
+
+export default function TimelineScreen() {
+  const t = useTheme();
+  const map = useRef<MapView>(null);
+  const [day, setDay] = useState(() => startOfDay(new Date()));
+  const [points, setPoints] = useState<HistoryPoint[]>([]);
+  const [analysis, setAnalysis] = useState<DayAnalysis | null>(null);
+  const [fromServer, setFromServer] = useState(false);
+  const [pending, setPending] = useState(0);
+  const [note, setNote] = useState('');
+  // The scrubber remembers a time, not a position, so it stays put when more points arrive.
+  const [cursorTs, setCursorTs] = useState<number | null>(null);
+  const [legToFix, setLegToFix] = useState<Leg | null>(null);
+  const [stayToName, setStayToName] = useState<Stay | null>(null);
+
+  const today = startOfDay(new Date());
+  const isToday = day.getTime() === today.getTime();
+
+  // The day on screen now: results for a day the user has already moved away from are dropped.
+  const shownDay = useRef(day.getTime());
+  shownDay.current = day.getTime();
+
+  const load = useCallback(async (d: Date, askServer: boolean) => {
+    const from = d.getTime();
+    const to = addDays(d, 1).getTime();
+    const current = () => shownDay.current === from;
+
+    // What's on the phone, straight away.
+    const [pts, local, waiting] = await Promise.all([pointsBetween(from, to), localDay(from, to), pendingBetween(from, to)]);
+    if (!current()) return;
+    setPoints(pts);
+    setPending(waiting);
+    setAnalysis(local);
+    setFromServer(false);
+    if (!askServer) return;
+
+    // Then the server, in steps, so whatever arrives is shown even if a later step fails.
+    // 1. Points the phone doesn't have (older history, Google imports, other devices).
+    try {
+      if (await downloadRange(from, to)) {
+        const [more, again] = await Promise.all([pointsBetween(from, to), localDay(from, to)]);
+        if (!current()) return;
+        setPoints(more);
+        setAnalysis(again);
+      }
+    } catch (e) {
+      if (current()) setNote(`Showing what is on this phone. ${serverProblem(e)}`);
+      return;
+    }
+    // 2. Google's labels, corrections made on the website, and named places: redo the phone's own view with them.
+    const pulled = await Promise.allSettled([pullLabels(from, to), syncPlaces()]);
+    if (pulled.some((r) => r.status === 'fulfilled')) {
+      const again = await localDay(from, to);
+      if (!current()) return;
+      setAnalysis(again);
+    }
+    // 3. The server's own view, which also knows railways, airports and addresses. Until all of the day's points
+    //    are uploaded the phone has the more complete picture, so keep the phone's.
+    if (waiting) {
+      if (current()) setNote('');
+      return;
+    }
+    try {
+      const server = await serverDay(from, to);
+      if (!current()) return;
+      setAnalysis(server);
+      setFromServer(true);
+      setNote('');
+    } catch (e) {
+      if (current()) setNote(`Worked out on this phone. ${serverProblem(e)}`);
+    }
   }, []);
 
+  useEffect(() => {
+    setCursorTs(null);
+    load(day, true);
+  }, [day, load]);
+
+  // Coming back to the tab: show anything recorded meanwhile.
   useFocusEffect(
     useCallback(() => {
-      refresh();
-      const id = setInterval(refresh, 5000);
-      return () => clearInterval(id);
-    }, [refresh]),
+      load(day, false);
+    }, [day, load]),
   );
 
-  async function run(fn: () => Promise<unknown>) {
-    setBusy(true);
+  const route = useMemo(() => cleanRoute(points), [points]);
+  const segments = useMemo(() => analysis?.segments ?? [], [analysis]);
+  const trips = useMemo(() => segments.filter((s): s is Trip => s.kind === 'trip'), [segments]);
+  const stays = useMemo(() => segments.filter((s): s is Stay => s.kind === 'stay'), [segments]);
+
+  // One coloured line per leg, smoothed for drawing.
+  const lines = useMemo(
+    () =>
+      trips.flatMap((trip) =>
+        trip.legs.map((leg) => {
+          const pts = trip.path.filter((p) => p.ts >= leg.start && p.ts <= leg.end);
+          return {
+            key: `${leg.start}-${leg.mode}`,
+            colour: MODE_COLOUR[leg.mode],
+            coords: smoothLine(pts).map((p) => ({ latitude: p.lat, longitude: p.lon })),
+          };
+        }),
+      ),
+    [trips],
+  );
+
+  const frame = useMemo(
+    () => [
+      ...route.map((p) => ({ latitude: p.lat, longitude: p.lon })),
+      ...stays.map((s) => ({ latitude: s.lat, longitude: s.lon })),
+    ],
+    [route, stays],
+  );
+
+  // Frame the whole day whenever it changes.
+  useEffect(() => {
+    if (!frame.length) return;
+    const id = setTimeout(() => {
+      map.current?.fitToCoordinates(frame, { edgePadding: { top: 40, right: 40, bottom: 40, left: 40 }, animated: true });
+    }, 250);
+    return () => clearTimeout(id);
+  }, [frame]);
+
+  const [barWidth, setBarWidth] = useState(1);
+  const cursor = useMemo(() => {
+    if (cursorTs == null) return null;
+    const i = route.findIndex((p) => p.ts === cursorTs);
+    return i < 0 ? null : i;
+  }, [route, cursorTs]);
+  function scrub(e: GestureResponderEvent) {
+    if (!route.length) return;
+    const f = Math.min(1, Math.max(0, e.nativeEvent.locationX / barWidth));
+    setCursorTs(route[Math.round(f * (route.length - 1))].ts);
+  }
+  const at = cursor != null ? route[cursor] : null;
+
+  async function fixMode(mode: TransportMode) {
+    const leg = legToFix;
+    setLegToFix(null);
+    if (!leg) return;
+    await setUserMode(leg.start, leg.end, mode);
+    await pushCorrections().catch(() => {});
+    load(day, true);
+  }
+
+  function stayActions(s: Stay) {
+    const buttons: { text: string; onPress?: () => void; style?: 'cancel' | 'destructive' }[] = [
+      { text: s.placeId ? 'Rename this place' : 'Name this place', onPress: () => setStayToName(s) },
+      { text: 'Make it a private zone', onPress: () => privateZone(s) },
+      { text: 'Cancel', style: 'cancel' },
+    ];
+    const visits = s.visits ? `\nYou've been here ${s.visits} time${s.visits > 1 ? 's' : ''}.` : '';
+    Alert.alert(stayName(s), `${time(s.start)} – ${time(s.end)} (${formatDuration(s.end - s.start)})${visits}`, buttons);
+  }
+
+  async function nameStay(name: string) {
+    const s = stayToName;
+    setStayToName(null);
+    if (!s) return;
+    const existing = s.placeId ? (await getPlaces()).find((p) => p.id === s.placeId) : null;
+    await savePlace(
+      existing
+        ? { ...existing, name }
+        : { id: newId(), name, lat: s.lat, lon: s.lon, radius: DEFAULT_PLACE_RADIUS },
+    );
+    await syncPlaces().catch(() => {});
+    load(day, true);
+  }
+
+  function privateZone(s: Stay) {
+    const save = async (action: 'blur' | 'skip') => {
+      await saveZone({ id: newId(), name: stayName(s), lat: s.lat, lon: s.lon, radius: 150, action });
+      Alert.alert('Private zone added', 'Applies to new points from now on. Change or remove it in Settings → Private zones.');
+    };
+    Alert.alert(
+      'Private zone (150 m)',
+      'Applies on this phone before anything is stored or uploaded. Points already recorded stay as they are.',
+      [
+        { text: 'Blur: record only that I was here', onPress: () => save('blur') },
+        { text: "Don't record here at all", onPress: () => save('skip') },
+        { text: 'Cancel', style: 'cancel' },
+      ],
+    );
+  }
+
+  async function share(format: 'gpx' | 'kml') {
+    const label = `${day.getFullYear()}-${String(day.getMonth() + 1).padStart(2, '0')}-${String(day.getDate()).padStart(2, '0')}`;
     try {
-      await fn();
+      const n = await shareTrack(day.getTime(), addDays(day, 1).getTime(), format, label);
+      if (!n) Alert.alert('Nothing to export', 'No points on this phone for this day.');
     } catch (e) {
-      Alert.alert('Something went wrong', (e as Error).message);
-    } finally {
-      setBusy(false);
-      refresh();
+      Alert.alert('Could not export', (e as Error).message);
     }
   }
 
-  async function toggle() {
-    if (s?.tracking) return run(stopTracking);
-    return run(async () => {
-      const p = await requestPermissions();
-      if (p !== 'ok') {
-        Alert.alert(
-          'Allow location "Always"',
-          'To record your history in the background, set Location to "Always" for LifeLog in Settings.',
-        );
-        return;
-      }
-      await startTracking();
-    });
-  }
-
-  async function sync() {
-    await run(async () => {
-      const r = await syncNow();
-      Alert.alert(r.error ? 'Sync failed' : 'Synced', r.error ?? `Uploaded ${r.uploaded} points.`);
-    });
-  }
-
-  if (!s) return null;
+  const title = isToday
+    ? 'Today'
+    : day.toLocaleDateString([], { weekday: 'short', day: 'numeric', month: 'short', year: 'numeric' });
+  const summary = analysis?.summary;
 
   return (
     <ScrollView style={{ backgroundColor: t.bg }} contentContainerStyle={{ padding: 16 }}>
-      <Card>
-        <Row label="Recording" value={s.tracking ? 'On' : 'Off'} tone={s.tracking ? 'ok' : 'danger'} />
-        <Row label="Permission" value={PERMISSION_TEXT[s.permission]} tone={s.permission === 'ok' ? 'ok' : 'danger'} />
-        {s.tracking && <Row label="Tracking" value={TRACKING_MODE_TEXT[s.mode]} />}
-        <Row label="Last location" value={ago(s.lastFix)} />
-      </Card>
+      <View style={styles.nav}>
+        <Pressable onPress={() => setDay(addDays(day, -1))} hitSlop={12}>
+          <Text style={[styles.arrow, { color: t.accent }]}>‹</Text>
+        </Pressable>
+        <Pressable onPress={() => setDay(today)} disabled={isToday}>
+          <Text style={[styles.day, { color: t.fg }]}>{title}</Text>
+        </Pressable>
+        <Pressable onPress={() => setDay(addDays(day, 1))} disabled={isToday} hitSlop={12}>
+          <Text style={[styles.arrow, { color: t.accent, opacity: isToday ? 0.3 : 1 }]}>›</Text>
+        </Pressable>
+      </View>
+
+      <View style={[styles.mapWrap, { borderColor: t.line }]}>
+        {MAP_AVAILABLE ? (
+          <MapView ref={map} style={StyleSheet.absoluteFill} showsUserLocation={isToday} showsCompass={false}>
+            {lines.map((l) => l.coords.length > 1 && <Polyline key={l.key} coordinates={l.coords} strokeColor={l.colour} strokeWidth={5} />)}
+            {stays.map((s) => (
+              <Marker
+                key={`${s.start}`}
+                coordinate={{ latitude: s.lat, longitude: s.lon }}
+                pinColor={s.placeId ? 'orange' : 'gray'}
+                title={stayName(s)}
+                description={`${time(s.start)} – ${time(s.end)}`}
+              />
+            ))}
+            {at && <Marker coordinate={{ latitude: at.lat, longitude: at.lon }} pinColor={t.accent} title={time(at.ts)} />}
+          </MapView>
+        ) : (
+          <View style={[styles.empty, { backgroundColor: t.card, top: '40%' }]}>
+            <Text style={{ color: t.muted, textAlign: 'center' }}>
+              The map needs a Google Maps API key on Android (see the README).
+            </Text>
+          </View>
+        )}
+        {MAP_AVAILABLE && !frame.length && (
+          <View style={[styles.empty, { backgroundColor: t.card }]}>
+            <Text style={{ color: t.muted }}>No locations recorded this day.</Text>
+          </View>
+        )}
+      </View>
+
+      {route.length > 1 && (
+        <View style={{ marginBottom: 16 }}>
+          <View
+            style={[styles.bar, { backgroundColor: t.line }]}
+            onLayout={(e) => setBarWidth(e.nativeEvent.layout.width || 1)}
+            onStartShouldSetResponder={() => true}
+            onMoveShouldSetResponder={() => true}
+            onResponderGrant={scrub}
+            onResponderMove={scrub}
+            onResponderTerminationRequest={() => false}>
+            {cursor != null && (
+              <View
+                style={[styles.knob, { backgroundColor: t.accent, left: (cursor / (route.length - 1)) * barWidth - 11 }]}
+              />
+            )}
+          </View>
+          <Text style={{ color: t.muted, fontSize: 13, textAlign: 'center', marginTop: 6 }}>
+            {at ? `${time(at.ts)}${at.speed != null && at.speed > 0.5 ? ` · ${Math.round(at.speed * 3.6)} km/h` : ''}` : 'Drag along the bar to follow the day'}
+          </Text>
+        </View>
+      )}
+
+      {summary && segments.length > 0 && (
+        <Card>
+          <Row label="Travelled" value={`${formatDistance(summary.distance)} · ${formatDuration(summary.movingMs)}`} />
+          {summary.byMode.map((m) => (
+            <Row key={m.mode} label={`${MODE_ICON[m.mode]}  ${MODE_LABEL[m.mode]}`} value={`${formatDistance(m.distance)} · ${formatDuration(m.ms)}`} />
+          ))}
+          {summary.places.slice(0, 3).map((p, i) => (
+            <Row key={i} label={p.name ?? 'Unnamed place'} value={formatDuration(p.ms)} />
+          ))}
+        </Card>
+      )}
+
+      {segments.length > 0 && (
+        <Card>
+          {segments.map((s) =>
+            s.kind === 'stay' ? (
+              <Pressable key={`s${s.start}`} onPress={() => stayActions(s)} style={[styles.item, { borderColor: t.line }]}>
+                <Text style={[styles.when, { color: t.muted }]}>{time(s.start)}</Text>
+                <View style={{ flex: 1 }}>
+                  <Text style={[styles.what, { color: t.fg }]}>📍 {stayName(s)}</Text>
+                  <Text style={{ color: t.muted, fontSize: 13 }}>
+                    {formatDuration(s.end - s.start)}, until {time(s.end)}
+                    {!s.placeId && (s.visits ?? 0) >= 3 ? ` · been here ${s.visits} times, tap to name it` : ''}
+                  </Text>
+                </View>
+              </Pressable>
+            ) : (
+              <View key={`t${s.start}`} style={[styles.item, { borderColor: t.line }]}>
+                <Text style={[styles.when, { color: t.muted }]}>{time(s.start)}</Text>
+                <View style={{ flex: 1 }}>
+                  <Text style={[styles.what, { color: t.fg }]}>
+                    {s.legs.map((l) => MODE_ICON[l.mode]).join(' → ') || '➜'}  {formatDistance(s.distance)} · {formatDuration(s.end - s.start)}
+                  </Text>
+                  {s.legs.map((l) => (
+                    <Pressable key={l.start} onPress={() => setLegToFix(l)} style={styles.leg} hitSlop={4}>
+                      <View style={[styles.dot, { backgroundColor: MODE_COLOUR[l.mode] }]} />
+                      <Text style={{ color: t.fg, fontSize: 14 }}>{MODE_LABEL[l.mode]}</Text>
+                      <Text style={{ color: t.muted, fontSize: 13, flexShrink: 1 }}>
+                        {formatDistance(l.distance)} · {formatDuration(l.end - l.start)} · {SOURCE_TEXT[l.source]}
+                      </Text>
+                      <Text style={{ color: t.accent, fontSize: 13, marginLeft: 'auto' }}>Change</Text>
+                    </Pressable>
+                  ))}
+                </View>
+              </View>
+            ),
+          )}
+        </Card>
+      )}
 
       <Card>
-        <Row label="Stored on this phone" value={s.stored.toLocaleString()} />
-        <Row label="Waiting to upload" value={String(s.queued)} />
-        <Row label="Last upload" value={ago(s.lastSyncOk)} />
-        {!!s.lastSyncError && <Row label="Upload problem" value={s.lastSyncError} tone="danger" />}
-        {!!s.extrasError && <Row label="Sync note" value={s.extrasError} />}
-        {!!s.lastTaskError && <Row label="Background note" value={s.lastTaskError} />}
+        <Row label="Points" value={String(points.length)} />
+        <Row
+          label="Upload"
+          value={pending ? `${pending} point${pending > 1 ? 's' : ''} waiting` : points.length ? 'All on the server' : '–'}
+          tone={pending ? undefined : 'ok'}
+        />
+        <Row label="Worked out by" value={fromServer ? 'Server' : 'This phone'} />
       </Card>
 
-      <Button title={s.tracking ? 'Stop recording' : 'Start recording'} kind={s.tracking ? 'danger' : 'primary'} onPress={toggle} disabled={busy} />
-      <Button title="Upload now" kind="secondary" onPress={sync} disabled={busy} />
-      <Button title="Open my timeline" kind="secondary" onPress={() => router.navigate('/timeline')} />
+      {points.length > 0 && (
+        <View style={{ flexDirection: 'row', gap: 10 }}>
+          <View style={{ flex: 1 }}>
+            <Button title="Share GPX" kind="secondary" onPress={() => share('gpx')} />
+          </View>
+          <View style={{ flex: 1 }}>
+            <Button title="Share KML" kind="secondary" onPress={() => share('kml')} />
+          </View>
+        </View>
+      )}
+      {!!note && <Text style={{ color: t.muted, fontSize: 13 }}>{note}</Text>}
 
-      <Text style={{ color: t.muted, fontSize: 13, marginTop: 8, lineHeight: 18 }}>
-        Every point stays on this phone and is also sent to your server, which confirms each one, so being offline
-        or away from home loses nothing.
-      </Text>
+      <ModeSheet visible={!!legToFix} current={legToFix?.mode ?? null} onPick={fixMode} onClose={() => setLegToFix(null)} />
+      <NameSheet
+        visible={!!stayToName}
+        initial={stayToName?.placeName ?? ''}
+        title={stayToName?.placeId ? 'Rename this place' : 'Name this place'}
+        onSave={nameStay}
+        onClose={() => setStayToName(null)}
+      />
     </ScrollView>
   );
 }
+
+const styles = StyleSheet.create({
+  nav: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginBottom: 12 },
+  arrow: { fontSize: 34, paddingHorizontal: 12, lineHeight: 36 },
+  day: { fontSize: 17, fontWeight: '600' },
+  mapWrap: { height: 380, borderRadius: 14, overflow: 'hidden', marginBottom: 16, borderWidth: StyleSheet.hairlineWidth },
+  empty: { position: 'absolute', alignSelf: 'center', top: '45%', paddingHorizontal: 14, paddingVertical: 8, borderRadius: 10 },
+  bar: { height: 8, borderRadius: 4, marginVertical: 10, justifyContent: 'center' },
+  knob: { position: 'absolute', width: 22, height: 22, borderRadius: 11, borderWidth: 3, borderColor: '#fff' },
+  item: { flexDirection: 'row', gap: 10, paddingVertical: 10, borderBottomWidth: StyleSheet.hairlineWidth },
+  when: { width: 62, fontSize: 13, paddingTop: 2, fontVariant: ['tabular-nums'] },
+  what: { fontSize: 15, fontWeight: '600', marginBottom: 2 },
+  leg: { flexDirection: 'row', alignItems: 'center', gap: 6, marginTop: 6 },
+  dot: { width: 10, height: 10, borderRadius: 5 },
+});

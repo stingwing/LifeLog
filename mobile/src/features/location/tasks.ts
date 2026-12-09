@@ -12,7 +12,15 @@ import { applyZones } from '../../../../shared/privacy.ts';
 import { getZones } from '../history/store';
 import { enqueue, getKv, setKv, type HistoryPoint } from './queue';
 import { syncIfDue } from './sync';
-import { GEOFENCE_TASK, LOCATION_TASK, moveSafetyFence, setTrackingMode, startTracking, trackingMode } from './tracking';
+import {
+  GEOFENCE_TASK,
+  LOCATION_TASK,
+  moveSafetyFence,
+  movingMode,
+  setTrackingMode,
+  startTracking,
+  trackingMode,
+} from './tracking';
 
 /** Staying within this distance for STILL_AFTER_MS switches to low-power tracking. */
 const STILL_RADIUS_M = 100;
@@ -84,7 +92,8 @@ TaskManager.defineTask<{ locations: LocationObject[] }>(LOCATION_TASK, async ({ 
 
 /**
  * Battery-aware tracking: drop to coarse, infrequent updates when you've stayed put or the battery is low,
- * and go back to normal as soon as you clearly move.
+ * and go back to the moving mode as soon as you clearly move. While moving, the accuracy settings decide
+ * between normal, high, and high-on-foot-or-bike (see movingMode).
  */
 async function adjustTracking(locations: LocationObject[], battery: number | null, charging: boolean) {
   const current = await trackingMode();
@@ -93,7 +102,7 @@ async function adjustTracking(locations: LocationObject[], battery: number | nul
   if (current === 'saver') {
     // Battery is fine again. Saver's coarse fixes say nothing about staying put, so start the check afresh.
     await setKv('stillAnchor', 'null');
-    return setTrackingMode('normal');
+    return setTrackingMode(await movingMode());
   }
 
   // Where we've been since `anchor.ts`, within STILL_RADIUS_M. In normal mode only fairly precise fixes count;
@@ -113,8 +122,13 @@ async function adjustTracking(locations: LocationObject[], battery: number | nul
   if (anchor) await setKv('stillAnchor', JSON.stringify(anchor));
 
   const latest = locations[locations.length - 1];
-  if (moved && current !== 'normal') return setTrackingMode('normal');
+  if (current === 'still') {
+    if (moved) return setTrackingMode(await movingMode());
+    return;
+  }
   if (anchor && latest.timestamp - anchor.ts >= STILL_AFTER_MS) return setTrackingMode('still');
+  // Still moving: switch between normal and high accuracy as the settings and the motion sensors say.
+  return setTrackingMode(await movingMode());
 }
 
 TaskManager.defineTask<{ eventType: Location.GeofencingEventType }>(GEOFENCE_TASK, async ({ data, error }) => {
@@ -126,9 +140,9 @@ TaskManager.defineTask<{ eventType: Location.GeofencingEventType }>(GEOFENCE_TAS
       await startTracking();
       await setKv('lastRelaunch', String(Date.now()));
     } else if ((await trackingMode()) === 'still') {
-      // We were in low-power mode and have now left: back to normal, and start a new "still" check.
+      // We were in low-power mode and have now left: back to the moving mode, and start a new "still" check.
       await setKv('stillAnchor', 'null');
-      await setTrackingMode('normal');
+      await setTrackingMode(await movingMode());
     }
   } catch (e) {
     await setKv('lastTaskError', `relaunch: ${(e as Error).message}`);

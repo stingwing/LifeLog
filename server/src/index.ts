@@ -269,6 +269,12 @@ app.put('/api/activities/user', (req, res) => {
   res.json({ ok: true });
 });
 
+// Anything else under /api: answer in JSON, so the app can tell "this server doesn't have that yet"
+// apart from "that isn't the LifeLog server".
+app.use('/api', (req, res) => {
+  res.status(404).json({ error: `unknown endpoint ${req.method} ${req.path}` });
+});
+
 // Default: only this machine can connect; Tailscale Serve provides HTTPS access for your devices.
 const HOST = process.env.HOST ?? '127.0.0.1';
 app.listen(PORT, HOST, () => {
