@@ -43,13 +43,24 @@ function serverProblem(e: unknown) {
   return e instanceof ServerError ? e.message : 'Server not reachable.';
 }
 
+/** Whole calendar days from a to b (both local midnights). */
+function daysBetween(a: Date, b: Date) {
+  return Math.round((b.getTime() - a.getTime()) / 86_400_000);
+}
+
 const time = (ts: number) => new Date(ts).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+const shortDate = (d: Date | number) => new Date(d).toLocaleDateString([], { weekday: 'short', day: 'numeric', month: 'short' });
+const isoDate = (d: Date) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
 const stayName = (s: Stay) => s.placeName ?? s.address ?? `${s.lat.toFixed(4)}, ${s.lon.toFixed(4)}`;
 
 export default function TimelineScreen() {
   const t = useTheme();
   const map = useRef<MapView>(null);
-  const [day, setDay] = useState(() => startOfDay(new Date()));
+  // The days on screen: one day, or a range picked in the calendar (both ends included).
+  const [sel, setSel] = useState(() => {
+    const d = startOfDay(new Date());
+    return { start: d, end: d };
+  });
   const [points, setPoints] = useState<HistoryPoint[]>([]);
   const [analysis, setAnalysis] = useState<DayAnalysis | null>(null);
   const [fromServer, setFromServer] = useState(false);
@@ -63,19 +74,30 @@ export default function TimelineScreen() {
   const [scrubbing, setScrubbing] = useState(false);
 
   const today = startOfDay(new Date());
-  const isToday = day.getTime() === today.getTime();
+  const days = daysBetween(sel.start, sel.end) + 1;
+  const isRange = days > 1;
+  // Whether the days shown reach today (the live location dot, and nothing later to step to).
+  const isToday = sel.end.getTime() === today.getTime();
+  // In a range, times need their day too.
+  const when = (ts: number) => (isRange ? `${shortDate(ts)}, ${time(ts)}` : time(ts));
 
-  // The day on screen now: results for a day the user has already moved away from are dropped.
-  const shownDay = useRef(day.getTime());
-  shownDay.current = day.getTime();
+  // The days on screen now: results for days the user has already moved away from are dropped.
+  const key = `${sel.start.getTime()}-${sel.end.getTime()}`;
+  const shownKey = useRef(key);
+  shownKey.current = key;
 
-  const load = useCallback(async (d: Date, askServer: boolean) => {
-    const from = d.getTime();
-    const to = addDays(d, 1).getTime();
-    const current = () => shownDay.current === from;
+  const load = useCallback(async (start: Date, end: Date, askServer: boolean) => {
+    const from = start.getTime();
+    const to = addDays(end, 1).getTime();
+    const range = end.getTime() !== start.getTime();
+    const current = () => shownKey.current === `${from}-${end.getTime()}`;
 
     // What's on the phone, straight away.
-    const [pts, local, waiting] = await Promise.all([pointsBetween(from, to), localDay(from, to), pendingBetween(from, to)]);
+    const [pts, local, waiting] = await Promise.all([
+      pointsBetween(from, to),
+      localDay(from, to, !range),
+      pendingBetween(from, to),
+    ]);
     if (!current()) return;
     setPoints(pts);
     setPending(waiting);
@@ -87,7 +109,7 @@ export default function TimelineScreen() {
     // 1. Points the phone doesn't have (older history, Google imports, other devices).
     try {
       if (await downloadRange(from, to)) {
-        const [more, again] = await Promise.all([pointsBetween(from, to), localDay(from, to)]);
+        const [more, again] = await Promise.all([pointsBetween(from, to), localDay(from, to, !range)]);
         if (!current()) return;
         setPoints(more);
         setAnalysis(again);
@@ -99,13 +121,14 @@ export default function TimelineScreen() {
     // 2. Google's labels, corrections made on the website, and named places: redo the phone's own view with them.
     const pulled = await Promise.allSettled([pullLabels(from, to), syncPlaces()]);
     if (pulled.some((r) => r.status === 'fulfilled')) {
-      const again = await localDay(from, to);
+      const again = await localDay(from, to, !range);
       if (!current()) return;
       setAnalysis(again);
     }
     // 3. The server's own view, which also knows railways, airports and addresses. Until all of the day's points
-    //    are uploaded the phone has the more complete picture, so keep the phone's.
-    if (waiting) {
+    //    are uploaded the phone has the more complete picture, so keep the phone's. The server works out one day
+    //    at a time, so a range stays as the phone worked it out.
+    if (waiting || range) {
       if (current()) setNote('');
       return;
     }
@@ -122,15 +145,22 @@ export default function TimelineScreen() {
 
   useEffect(() => {
     setCursorTs(null);
-    load(day, true);
-  }, [day, load]);
+    load(sel.start, sel.end, true);
+  }, [sel, load]);
 
   // Coming back to the tab: show anything recorded meanwhile.
   useFocusEffect(
     useCallback(() => {
-      load(day, false);
-    }, [day, load]),
+      load(sel.start, sel.end, false);
+    }, [sel, load]),
   );
+
+  /** Steps back or forward by as many days as are shown, never past today. */
+  function step(dir: -1 | 1) {
+    let end = addDays(sel.end, dir * days);
+    if (end.getTime() > today.getTime()) end = today;
+    setSel({ start: addDays(end, -(days - 1)), end });
+  }
 
   const route = useMemo(() => cleanRoute(points), [points]);
   const segments = useMemo(() => analysis?.segments ?? [], [analysis]);
@@ -201,7 +231,7 @@ export default function TimelineScreen() {
     if (!leg) return;
     await setUserMode(leg.start, leg.end, mode);
     await pushCorrections().catch(() => {});
-    load(day, true);
+    load(sel.start, sel.end, true);
   }
 
   function stayActions(s: Stay) {
@@ -211,7 +241,7 @@ export default function TimelineScreen() {
       { text: 'Cancel', style: 'cancel' },
     ];
     const visits = s.visits ? `\nYou've been here ${s.visits} time${s.visits > 1 ? 's' : ''}.` : '';
-    Alert.alert(stayName(s), `${time(s.start)} – ${time(s.end)} (${formatDuration(s.end - s.start)})${visits}`, buttons);
+    Alert.alert(stayName(s), `${when(s.start)} – ${when(s.end)} (${formatDuration(s.end - s.start)})${visits}`, buttons);
   }
 
   async function nameStay(name: string) {
@@ -225,7 +255,7 @@ export default function TimelineScreen() {
         : { id: newId(), name, lat: s.lat, lon: s.lon, radius: DEFAULT_PLACE_RADIUS },
     );
     await syncPlaces().catch(() => {});
-    load(day, true);
+    load(sel.start, sel.end, true);
   }
 
   function privateZone(s: Stay) {
@@ -245,31 +275,34 @@ export default function TimelineScreen() {
   }
 
   async function share(format: 'gpx' | 'kml') {
-    const label = `${day.getFullYear()}-${String(day.getMonth() + 1).padStart(2, '0')}-${String(day.getDate()).padStart(2, '0')}`;
+    const label = isRange ? `${isoDate(sel.start)}_to_${isoDate(sel.end)}` : isoDate(sel.start);
     try {
-      const n = await shareTrack(day.getTime(), addDays(day, 1).getTime(), format, label);
-      if (!n) Alert.alert('Nothing to export', 'No points on this phone for this day.');
+      const n = await shareTrack(sel.start.getTime(), addDays(sel.end, 1).getTime(), format, label);
+      if (!n) Alert.alert('Nothing to export', `No points on this phone for ${isRange ? 'these days' : 'this day'}.`);
     } catch (e) {
       Alert.alert('Could not export', (e as Error).message);
     }
   }
 
-  const title = isToday
-    ? 'Today'
-    : day.toLocaleDateString([], { weekday: 'short', day: 'numeric', month: 'short', year: 'numeric' });
+  const dayMonth = (d: Date) => d.toLocaleDateString([], { day: 'numeric', month: 'short' });
+  const title = isRange
+    ? `${dayMonth(sel.start)} – ${isToday ? 'Today' : sel.end.toLocaleDateString([], { day: 'numeric', month: 'short', year: 'numeric' })}`
+    : isToday
+      ? 'Today'
+      : sel.start.toLocaleDateString([], { weekday: 'short', day: 'numeric', month: 'short', year: 'numeric' });
   const summary = analysis?.summary;
 
   return (
     <ScrollView style={{ backgroundColor: t.bg }} contentContainerStyle={{ padding: 16 }} scrollEnabled={!scrubbing}>
       <View style={styles.nav}>
-        <Pressable onPress={() => setDay(addDays(day, -1))} hitSlop={12}>
+        <Pressable onPress={() => step(-1)} hitSlop={12}>
           <Text style={[styles.arrow, { color: t.accent }]}>‹</Text>
         </Pressable>
         <Pressable onPress={() => setPicking(true)} hitSlop={12} style={styles.dayButton}>
           <Text style={[styles.day, { color: t.fg }]}>{title}</Text>
           <Text style={{ color: t.accent, fontSize: 13 }}>▾</Text>
         </Pressable>
-        <Pressable onPress={() => setDay(addDays(day, 1))} disabled={isToday} hitSlop={12}>
+        <Pressable onPress={() => step(1)} disabled={isToday} hitSlop={12}>
           <Text style={[styles.arrow, { color: t.accent, opacity: isToday ? 0.3 : 1 }]}>›</Text>
         </Pressable>
       </View>
@@ -284,10 +317,10 @@ export default function TimelineScreen() {
                 coordinate={{ latitude: s.lat, longitude: s.lon }}
                 pinColor={s.placeId ? 'orange' : 'gray'}
                 title={stayName(s)}
-                description={`${time(s.start)} – ${time(s.end)}`}
+                description={`${when(s.start)} – ${when(s.end)}`}
               />
             ))}
-            {at && <Marker coordinate={{ latitude: at.lat, longitude: at.lon }} pinColor={t.accent} title={time(at.ts)} />}
+            {at && <Marker coordinate={{ latitude: at.lat, longitude: at.lon }} pinColor={t.accent} title={when(at.ts)} />}
           </MapView>
         ) : (
           <View style={[styles.empty, { backgroundColor: t.card, top: '40%' }]}>
@@ -298,7 +331,7 @@ export default function TimelineScreen() {
         )}
         {MAP_AVAILABLE && !frame.length && (
           <View style={[styles.empty, { backgroundColor: t.card }]}>
-            <Text style={{ color: t.muted }}>No locations recorded this day.</Text>
+            <Text style={{ color: t.muted }}>{isRange ? 'No locations recorded in these days.' : 'No locations recorded this day.'}</Text>
           </View>
         )}
       </View>
@@ -329,15 +362,15 @@ export default function TimelineScreen() {
             />
           </View>
           <View style={styles.ends}>
-            <Text style={{ color: t.muted, fontSize: 12 }}>{time(first)}</Text>
-            <Text style={{ color: t.muted, fontSize: 12 }}>{time(first + span)}</Text>
+            <Text style={{ color: t.muted, fontSize: 12 }}>{when(first)}</Text>
+            <Text style={{ color: t.muted, fontSize: 12 }}>{when(first + span)}</Text>
           </View>
           <Text style={{ color: t.muted, fontSize: 13, textAlign: 'center', marginTop: 2 }}>
             {at
               ? atStay
-                ? `${time(at.ts)} · ${stayName(atStay)}`
-                : `${time(at.ts)}${at.speed != null && at.speed > 0.5 ? ` · ${Math.round(at.speed * 3.6)} km/h` : ''}`
-              : 'Drag along the bar to follow the day'}
+                ? `${when(at.ts)} · ${stayName(atStay)}`
+                : `${when(at.ts)}${at.speed != null && at.speed > 0.5 ? ` · ${Math.round(at.speed * 3.6)} km/h` : ''}`
+              : isRange ? 'Drag along the bar to follow these days' : 'Drag along the bar to follow the day'}
           </Text>
         </View>
       )}
@@ -356,14 +389,21 @@ export default function TimelineScreen() {
 
       {segments.length > 0 && (
         <Card>
-          {segments.map((s) =>
+          {segments.map((s, i) => [
+            // In a range, a heading each time the list moves on to a new day.
+            isRange && (i === 0 || startOfDay(new Date(s.start)).getTime() !== startOfDay(new Date(segments[i - 1].start)).getTime()) && (
+              <Text key={`d${s.start}`} style={[styles.dayHead, { color: t.fg, borderColor: t.line }]}>
+                {shortDate(s.start)}
+              </Text>
+            ),
             s.kind === 'stay' ? (
               <Pressable key={`s${s.start}`} onPress={() => stayActions(s)} style={[styles.item, { borderColor: t.line }]}>
                 <Text style={[styles.when, { color: t.muted }]}>{time(s.start)}</Text>
                 <View style={{ flex: 1 }}>
                   <Text style={[styles.what, { color: t.fg }]}>📍 {stayName(s)}</Text>
                   <Text style={{ color: t.muted, fontSize: 13 }}>
-                    {formatDuration(s.end - s.start)}, until {time(s.end)}
+                    {formatDuration(s.end - s.start)}, until{' '}
+                    {isRange && startOfDay(new Date(s.end)).getTime() !== startOfDay(new Date(s.start)).getTime() ? when(s.end) : time(s.end)}
                     {!s.placeId && (s.visits ?? 0) >= 3 ? ` · been here ${s.visits} times, tap to name it` : ''}
                   </Text>
                 </View>
@@ -388,7 +428,7 @@ export default function TimelineScreen() {
                 </View>
               </View>
             ),
-          )}
+          ])}
         </Card>
       )}
 
@@ -424,11 +464,12 @@ export default function TimelineScreen() {
       />
       <DateSheet
         visible={picking}
-        value={day}
+        start={sel.start}
+        end={sel.end}
         max={today}
-        onPick={(d) => {
+        onPick={(a, b) => {
           setPicking(false);
-          setDay(startOfDay(d));
+          setSel({ start: startOfDay(a), end: startOfDay(b) });
         }}
         onClose={() => setPicking(false)}
       />
@@ -448,6 +489,7 @@ const styles = StyleSheet.create({
   fill: { height: 6 },
   knob: { position: 'absolute', top: 11, width: 22, height: 22, borderRadius: 11, borderWidth: 3, borderColor: '#fff' },
   ends: { flexDirection: 'row', justifyContent: 'space-between' },
+  dayHead: { fontSize: 14, fontWeight: '700', paddingTop: 12, paddingBottom: 4, borderBottomWidth: StyleSheet.hairlineWidth },
   item: { flexDirection: 'row', gap: 10, paddingVertical: 10, borderBottomWidth: StyleSheet.hairlineWidth },
   when: { width: 62, fontSize: 13, paddingTop: 2, fontVariant: ['tabular-nums'] },
   what: { fontSize: 15, fontWeight: '600', marginBottom: 2 },

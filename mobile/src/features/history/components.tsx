@@ -90,28 +90,63 @@ const WEEKDAYS = ['M', 'T', 'W', 'T', 'F', 'S', 'S'];
 const sameDay = (a: Date, b: Date) =>
   a.getFullYear() === b.getFullYear() && a.getMonth() === b.getMonth() && a.getDate() === b.getDate();
 
-/** Pick a day from a month calendar. Days after `max` can't be chosen. */
+const dayDiff = (a: Date, b: Date) =>
+  Math.round((new Date(b.getFullYear(), b.getMonth(), b.getDate()).getTime() - new Date(a.getFullYear(), a.getMonth(), a.getDate()).getTime()) / 86_400_000);
+
+/**
+ * Pick a day, or a range of days, from a month calendar. Days after `max` can't be chosen.
+ * A single day comes back as `onPick(d, d)`; a range as `onPick(first, last)`, both days included.
+ */
 export function DateSheet({
   visible,
-  value,
+  start: value,
+  end,
   max,
   onPick,
   onClose,
 }: {
   visible: boolean;
-  value: Date;
+  start: Date;
+  end: Date;
   max: Date;
-  onPick: (d: Date) => void;
+  onPick: (start: Date, end: Date) => void;
   onClose: () => void;
 }) {
   const t = useTheme();
-  const [month, setMonth] = useState(() => new Date(value.getFullYear(), value.getMonth(), 1));
-  // Each time it opens, start on the month of the day being shown.
+  const [month, setMonth] = useState(() => new Date(end.getFullYear(), end.getMonth(), 1));
+  const [rangeMode, setRangeMode] = useState(false);
+  // In range mode: the first day tapped, then both ends once the second is tapped.
+  const [from, setFrom] = useState<Date | null>(null);
+  const [to, setTo] = useState<Date | null>(null);
+  // Each time it opens, start on the month of what's being shown, in the mode it's showing.
   const [wasVisible, setWasVisible] = useState(visible);
   if (visible !== wasVisible) {
     setWasVisible(visible);
-    if (visible) setMonth(new Date(value.getFullYear(), value.getMonth(), 1));
+    if (visible) {
+      const isRange = !sameDay(value, end);
+      setMonth(new Date(end.getFullYear(), end.getMonth(), 1));
+      setRangeMode(isRange);
+      setFrom(isRange ? value : null);
+      setTo(isRange ? end : null);
+    }
   }
+
+  function tap(d: Date) {
+    if (!rangeMode) return onPick(d, d);
+    if (!from || to) {
+      // Start a new range.
+      setFrom(d);
+      setTo(null);
+    } else if (d.getTime() < from.getTime()) {
+      setTo(from);
+      setFrom(d);
+    } else {
+      setTo(d);
+    }
+  }
+  const lo = rangeMode ? from : value;
+  const hi = rangeMode ? (to ?? from) : value;
+  const rangeDays = from && to ? dayDiff(from, to) + 1 : 0;
 
   // Weeks start on Monday; blanks pad the first week.
   const lead = (month.getDay() + 6) % 7;
@@ -127,7 +162,24 @@ export function DateSheet({
   const move = (n: number) => setMonth(new Date(month.getFullYear(), month.getMonth() + n, 1));
 
   return (
-    <Sheet visible={visible} onClose={onClose} title="Go to a day">
+    <Sheet visible={visible} onClose={onClose} title={rangeMode ? 'Show a range of days' : 'Go to a day'}>
+      <View style={[styles.segmented, { borderColor: t.accent }]}>
+        {(['Day', 'Range'] as const).map((label) => {
+          const on = (label === 'Range') === rangeMode;
+          return (
+            <Pressable
+              key={label}
+              onPress={() => {
+                setRangeMode(label === 'Range');
+                setFrom(null);
+                setTo(null);
+              }}
+              style={[styles.segment, on && { backgroundColor: t.accent }]}>
+              <Text style={{ color: on ? '#fff' : t.accent, fontWeight: '600' }}>{label}</Text>
+            </Pressable>
+          );
+        })}
+      </View>
       <View style={styles.monthNav}>
         <Pressable onPress={() => move(-1)} hitSlop={12}>
           <Text style={[styles.monthArrow, { color: t.accent }]}>‹</Text>
@@ -150,18 +202,32 @@ export function DateSheet({
         <View key={i} style={styles.week}>
           {week.map((d, j) => {
             if (!d) return <View key={j} style={styles.cell} />;
-            const future = d.getTime() > max.getTime();
-            const selected = sameDay(d, value);
+            const off = d.getTime() > max.getTime();
+            const isLo = !!lo && sameDay(d, lo);
+            const isHi = !!hi && sameDay(d, hi);
+            const selected = isLo || isHi;
+            const inside = !!lo && !!hi && d.getTime() >= lo.getTime() && d.getTime() <= hi.getTime();
             const today = sameDay(d, new Date());
             return (
-              <Pressable key={j} style={styles.cell} disabled={future} onPress={() => onPick(d)}>
+              <Pressable key={j} style={styles.cell} disabled={off} onPress={() => tap(d)}>
+                {inside && !(isLo && isHi) && (
+                  <View
+                    pointerEvents="none"
+                    style={[
+                      styles.band,
+                      { backgroundColor: t.accent },
+                      isLo && { left: '50%' },
+                      isHi && { right: '50%' },
+                    ]}
+                  />
+                )}
                 <View style={[styles.dayCircle, selected && { backgroundColor: t.accent }]}>
                   <Text
                     style={{
                       fontSize: 16,
                       color: selected ? '#fff' : today ? t.accent : t.fg,
                       fontWeight: today || selected ? '600' : '400',
-                      opacity: future ? 0.3 : 1,
+                      opacity: off ? 0.3 : 1,
                     }}>
                     {d.getDate()}
                   </Text>
@@ -172,7 +238,30 @@ export function DateSheet({
         </View>
       ))}
       <View style={{ height: 12 }} />
-      <Button title="Today" onPress={() => onPick(new Date(max.getFullYear(), max.getMonth(), max.getDate()))} />
+      {rangeMode ? (
+        <>
+          <Text style={{ color: t.muted, fontSize: 13, textAlign: 'center', marginBottom: 8 }}>
+            {!from
+              ? 'Tap the first day'
+              : !to
+                ? 'Now tap the last day'
+                : `${rangeDays} day${rangeDays > 1 ? 's' : ''} selected`}
+          </Text>
+          <Button
+            title={from && to ? `Show ${rangeDays} day${rangeDays > 1 ? 's' : ''}` : 'Show range'}
+            disabled={!from || !to}
+            onPress={() => from && to && onPick(from, to)}
+          />
+        </>
+      ) : (
+        <Button
+          title="Today"
+          onPress={() => {
+            const d = new Date(max.getFullYear(), max.getMonth(), max.getDate());
+            onPick(d, d);
+          }}
+        />
+      )}
       <Button title="Cancel" kind="secondary" onPress={onClose} />
     </Sheet>
   );
@@ -184,6 +273,9 @@ const styles = StyleSheet.create({
   week: { flexDirection: 'row' },
   weekday: { flex: 1, fontSize: 12, lineHeight: 24, textAlign: 'center' },
   cell: { flex: 1, height: 44, alignItems: 'center', justifyContent: 'center' },
+  band: { position: 'absolute', left: 0, right: 0, top: 3, bottom: 3, opacity: 0.18 },
+  segmented: { flexDirection: 'row', borderWidth: 1, borderRadius: 9, overflow: 'hidden', marginBottom: 12, alignSelf: 'center' },
+  segment: { paddingVertical: 6, paddingHorizontal: 28 },
   dayCircle: { width: 38, height: 38, borderRadius: 19, alignItems: 'center', justifyContent: 'center' },
   backdrop: { flex: 1, backgroundColor: 'rgba(0,0,0,0.35)' },
   sheet: { padding: 16, paddingBottom: 32, borderTopLeftRadius: 16, borderTopRightRadius: 16 },
