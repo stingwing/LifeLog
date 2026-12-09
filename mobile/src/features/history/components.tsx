@@ -86,7 +86,105 @@ export function NameSheet({
   );
 }
 
+const WEEKDAYS = ['M', 'T', 'W', 'T', 'F', 'S', 'S'];
+const sameDay = (a: Date, b: Date) =>
+  a.getFullYear() === b.getFullYear() && a.getMonth() === b.getMonth() && a.getDate() === b.getDate();
+
+/** Pick a day from a month calendar. Days after `max` can't be chosen. */
+export function DateSheet({
+  visible,
+  value,
+  max,
+  onPick,
+  onClose,
+}: {
+  visible: boolean;
+  value: Date;
+  max: Date;
+  onPick: (d: Date) => void;
+  onClose: () => void;
+}) {
+  const t = useTheme();
+  const [month, setMonth] = useState(() => new Date(value.getFullYear(), value.getMonth(), 1));
+  // Each time it opens, start on the month of the day being shown.
+  const [wasVisible, setWasVisible] = useState(visible);
+  if (visible !== wasVisible) {
+    setWasVisible(visible);
+    if (visible) setMonth(new Date(value.getFullYear(), value.getMonth(), 1));
+  }
+
+  // Weeks start on Monday; blanks pad the first week.
+  const lead = (month.getDay() + 6) % 7;
+  const count = new Date(month.getFullYear(), month.getMonth() + 1, 0).getDate();
+  const cells: (Date | null)[] = [
+    ...Array.from({ length: lead }, () => null),
+    ...Array.from({ length: count }, (_, i) => new Date(month.getFullYear(), month.getMonth(), i + 1)),
+  ];
+  while (cells.length % 7) cells.push(null);
+  const weeks = Array.from({ length: cells.length / 7 }, (_, i) => cells.slice(i * 7, i * 7 + 7));
+
+  const atMax = month.getFullYear() === max.getFullYear() && month.getMonth() === max.getMonth();
+  const move = (n: number) => setMonth(new Date(month.getFullYear(), month.getMonth() + n, 1));
+
+  return (
+    <Sheet visible={visible} onClose={onClose} title="Go to a day">
+      <View style={styles.monthNav}>
+        <Pressable onPress={() => move(-1)} hitSlop={12}>
+          <Text style={[styles.monthArrow, { color: t.accent }]}>‹</Text>
+        </Pressable>
+        <Text style={{ color: t.fg, fontSize: 16, fontWeight: '600' }}>
+          {month.toLocaleDateString([], { month: 'long', year: 'numeric' })}
+        </Text>
+        <Pressable onPress={() => move(1)} disabled={atMax} hitSlop={12}>
+          <Text style={[styles.monthArrow, { color: t.accent, opacity: atMax ? 0.3 : 1 }]}>›</Text>
+        </Pressable>
+      </View>
+      <View style={styles.week}>
+        {WEEKDAYS.map((w, i) => (
+          <Text key={i} style={[styles.weekday, { color: t.muted }]}>
+            {w}
+          </Text>
+        ))}
+      </View>
+      {weeks.map((week, i) => (
+        <View key={i} style={styles.week}>
+          {week.map((d, j) => {
+            if (!d) return <View key={j} style={styles.cell} />;
+            const future = d.getTime() > max.getTime();
+            const selected = sameDay(d, value);
+            const today = sameDay(d, new Date());
+            return (
+              <Pressable key={j} style={styles.cell} disabled={future} onPress={() => onPick(d)}>
+                <View style={[styles.dayCircle, selected && { backgroundColor: t.accent }]}>
+                  <Text
+                    style={{
+                      fontSize: 16,
+                      color: selected ? '#fff' : today ? t.accent : t.fg,
+                      fontWeight: today || selected ? '600' : '400',
+                      opacity: future ? 0.3 : 1,
+                    }}>
+                    {d.getDate()}
+                  </Text>
+                </View>
+              </Pressable>
+            );
+          })}
+        </View>
+      ))}
+      <View style={{ height: 12 }} />
+      <Button title="Today" onPress={() => onPick(new Date(max.getFullYear(), max.getMonth(), max.getDate()))} />
+      <Button title="Cancel" kind="secondary" onPress={onClose} />
+    </Sheet>
+  );
+}
+
 const styles = StyleSheet.create({
+  monthNav: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginBottom: 8 },
+  monthArrow: { fontSize: 30, paddingHorizontal: 12, lineHeight: 32 },
+  week: { flexDirection: 'row' },
+  weekday: { flex: 1, fontSize: 12, lineHeight: 24, textAlign: 'center' },
+  cell: { flex: 1, height: 44, alignItems: 'center', justifyContent: 'center' },
+  dayCircle: { width: 38, height: 38, borderRadius: 19, alignItems: 'center', justifyContent: 'center' },
   backdrop: { flex: 1, backgroundColor: 'rgba(0,0,0,0.35)' },
   sheet: { padding: 16, paddingBottom: 32, borderTopLeftRadius: 16, borderTopRightRadius: 16 },
   title: { fontSize: 17, fontWeight: '600', marginBottom: 12, textAlign: 'center' },
