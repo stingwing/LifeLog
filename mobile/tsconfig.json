@@ -3,6 +3,8 @@
   "compilerOptions": {
     "strict": true,
     // ../shared is plain TypeScript also run directly by Node, which needs the .ts in import paths.
-    "allowImportingTsExtensions": true
+    "allowImportingTsExtensions": true,
+    // TypeScript 6 no longer picks up @types packages by itself; Jest's are needed for __tests__.
+    "types": ["jest"]
   }
 }

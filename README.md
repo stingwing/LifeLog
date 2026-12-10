@@ -47,7 +47,9 @@ copy .env.example .env
 node -e "console.log(require('crypto').randomBytes(32).toString('hex'))"
 ```
 
-Put that random string into `.env` as `API_TOKEN=...`, then start it:
+Put that random string into `.env` as `API_TOKEN=...`, then start it. The server won't start with a token
+shorter than 32 characters or one that doesn't look random: anyone who can reach the server can test guesses
+at it offline, so it has to be unguessable.
 
 ```powershell
 npm start
@@ -85,7 +87,18 @@ and it uses whichever one answers.
 3. Reserve the Dell's IP address in your router so it doesn't change, then use
    `http://<that-ip>:8787` as the **Home network address** in the app.
 
-On the home network the token travels unencrypted over your Wi-Fi, so only do this on a network you trust.
+The home address is plain HTTP, so the token never travels over it. Before sending anything there, the app
+asks the server to prove it knows the token (on another Wi-Fi network the same address could be someone else's
+device), and then signs each request with the token instead of sending it. The server refuses the plain token
+from any other device, so only signed requests work at the home address. Your location data itself is still
+unencrypted on the home Wi-Fi, so only do this on a network you trust.
+
+The timeline website doesn't work at the home address: open it at the Tailscale address (or
+http://localhost:8787 on the Dell). Over plain HTTP, someone on the Wi-Fi could swap the page's code and read the
+token as you type it, so the page won't ask for it there.
+
+After 30 wrong tokens from one address in 10 minutes, the server refuses that address for
+the rest of the 10 minutes.
 
 ### Keep it running
 
@@ -302,12 +315,15 @@ mobile/
   src/lib/              settings (Keychain), shared UI
 ```
 
-Checks: `npm test` and `npm run typecheck` in `server/`; `npm run typecheck` in `mobile/`.
+Checks: `npm test` and `npm run typecheck` in `server/` (shared logic, plus the whole API over HTTP with a throwaway
+database); `npm test` and `npm run typecheck` in `mobile/` (Jest: server calls, uploads, setup block).
 
 ### API
 
-All under `/api`, with `Authorization: Bearer <API_TOKEN>`. Times are epoch milliseconds; a day is its local
-midnight to the next.
+All under `/api`, with `Authorization: Bearer <API_TOKEN>` (accepted only from the server's own machine, which
+includes Tailscale Serve), or signed with the token from anywhere else (`X-LifeLog-Time`, `X-LifeLog-Nonce`, `X-LifeLog-Signature`; see
+`shared/sign.js`). `GET /health?nonce=<32 hex digits>` answers with proof the server knows the token. Times are
+epoch milliseconds; a day is its local midnight to the next.
 
 | | |
 |---|---|

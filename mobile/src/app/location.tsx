@@ -1,5 +1,5 @@
 import { router, useFocusEffect } from 'expo-router';
-import { useCallback, useState } from 'react';
+import { useCallback, useRef, useState } from 'react';
 import { Alert, ScrollView, Text } from 'react-native';
 import { getKv, historyStats, queueSize } from '../features/location/queue';
 import { syncNow } from '../features/location/sync';
@@ -50,7 +50,10 @@ export default function LocationScreen() {
   const [s, setS] = useState<Status | null>(null);
   const [busy, setBusy] = useState(false);
 
-  const refresh = useCallback(async () => {
+  // Counting the whole history reads every stored point, so it's done when the tab is opened, not every 5 s.
+  const stored = useRef(0);
+
+  const refresh = useCallback(async (countHistory = false) => {
     const [tracking, permission, queued, lastFix, lastSyncOk, lastSyncError, lastTaskError, history, mode, extrasError] = await Promise.all([
       isTracking(),
       permissionState(),
@@ -59,15 +62,16 @@ export default function LocationScreen() {
       getKv('lastSyncOk'),
       getKv('lastSyncError'),
       getKv('lastTaskError'),
-      historyStats(),
+      countHistory ? historyStats() : null,
       trackingMode(),
       getKv('lastExtrasError'),
     ]);
+    if (history) stored.current = history.total;
     setS({
       tracking,
       permission,
       queued,
-      stored: history.total,
+      stored: stored.current,
       lastFix: Number(lastFix ?? 0),
       lastSyncOk: Number(lastSyncOk ?? 0),
       lastSyncError: lastSyncError ?? '',
@@ -79,8 +83,8 @@ export default function LocationScreen() {
 
   useFocusEffect(
     useCallback(() => {
-      refresh();
-      const id = setInterval(refresh, 5000);
+      refresh(true);
+      const id = setInterval(() => refresh(), 5000);
       return () => clearInterval(id);
     }, [refresh]),
   );

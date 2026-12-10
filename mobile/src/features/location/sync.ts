@@ -20,11 +20,33 @@ export function syncNow(): Promise<SyncResult> {
   return running;
 }
 
-/** Called from the background task: only upload when worthwhile, to save battery. */
+/** Background uploads happen about twice a day: every point is kept on the phone, so waiting loses nothing. */
+export const SYNC_EVERY_MS = 12 * 3_600_000;
+/** After a failed try (away from the server, no signal), wait this long before trying again. */
+export const RETRY_AFTER_MS = 3_600_000;
+
+/**
+ * Called from the background task: only upload when due, to save battery. Every upload wakes the phone's radio
+ * (and Tailscale) for a while, so a few large uploads cost far less than many small ones.
+ */
 export async function syncIfDue() {
-  const last = Number((await getKv('lastSyncAttempt')) ?? 0);
-  const size = await queueSize();
-  if (size >= 50 || (size > 0 && Date.now() - last > 10 * 60_000)) await syncNow();
+  const now = Date.now();
+  const lastOk = Number((await getKv('lastSyncOk')) ?? 0);
+  const lastTry = Number((await getKv('lastSyncAttempt')) ?? 0);
+  if (now - lastOk < SYNC_EVERY_MS || now - lastTry < RETRY_AFTER_MS) return;
+  if ((await queueSize()) > 0) await syncNow();
+}
+
+/** Opening the app again within this long doesn't upload again. */
+export const OPEN_SYNC_GAP_MS = 5 * 60_000;
+
+/**
+ * Called when the app comes to the front: the screen and radio are on anyway, so uploading now costs little,
+ * and it keeps the server (and the Timeline's server view of today) up to date between the twice-daily uploads.
+ */
+export async function syncOnOpen() {
+  if (Date.now() - Number((await getKv('lastSyncAttempt')) ?? 0) < OPEN_SYNC_GAP_MS) return;
+  await syncNow();
 }
 
 async function doSync(): Promise<SyncResult> {

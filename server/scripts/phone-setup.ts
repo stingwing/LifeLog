@@ -10,13 +10,15 @@ import { execFileSync } from 'node:child_process';
 import { existsSync, writeFileSync } from 'node:fs';
 import { networkInterfaces } from 'node:os';
 import { resolve } from 'node:path';
+import { tokenProblem } from '../src/app.ts';
 
 const token = process.env.API_TOKEN ?? '';
 const port = Number(process.env.PORT ?? 8787);
 const host = process.env.HOST ?? '127.0.0.1';
 
-if (!token || token === 'change-me') {
-  console.error('API_TOKEN is not set in server/.env yet.');
+const problem = tokenProblem(token);
+if (problem) {
+  console.error(`${problem} Set API_TOKEN in server/.env first (see .env.example).`);
   process.exit(1);
 }
 
