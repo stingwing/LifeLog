@@ -28,6 +28,8 @@ const STILL_RADIUS_M = 100;
 const STILL_AFTER_MS = 10 * 60_000;
 /** In low-power mode fixes are coarse (Accuracy.Low); vaguer than this they can't show a move at all. */
 const COARSE_MAX_ACCURACY_M = 1500;
+/** The safety fence is 200 m across; a vaguer fix than this can't say where to put it. */
+const FENCE_MAX_ACCURACY_M = 100;
 
 // Each time iOS starts the app (often in the background, to hand over locations), note it: launches in the
 // middle of a drive mean the app had been stopped, which is what leaves gaps in recording.
@@ -80,9 +82,12 @@ TaskManager.defineTask<{ locations: LocationObject[] }>(LOCATION_TASK, async ({ 
   await setKv('lastFix', String(latest.timestamp));
 
   try {
+    // Only a fairly precise fix moves the fence: the coarse fixes of low-power mode can land kilometres away,
+    // and a fence put there wouldn't notice you leaving.
+    const precise = [...locations].reverse().find((l) => (l.coords.accuracy ?? 0) <= FENCE_MAX_ACCURACY_M);
     const fence = JSON.parse((await getKv('fence')) ?? 'null') as { lat: number; lon: number } | null;
-    if (!fence || metres(fence, { lat: latest.coords.latitude, lon: latest.coords.longitude }) > 150) {
-      await moveSafetyFence(latest.coords.latitude, latest.coords.longitude);
+    if (precise && (!fence || metres(fence, { lat: precise.coords.latitude, lon: precise.coords.longitude }) > 150)) {
+      await moveSafetyFence(precise.coords.latitude, precise.coords.longitude);
     }
   } catch (e) {
     await setKv('lastTaskError', `fence: ${(e as Error).message}`);

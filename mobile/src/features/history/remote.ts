@@ -86,11 +86,15 @@ export async function syncMotion() {
   }
 }
 
-/** Everything besides points: run after each upload. Problems are recorded, not thrown. */
+/**
+ * Everything besides points: run after each upload. Problems are recorded, not thrown. Each step only makes a
+ * request when it has something to send: places from elsewhere are fetched when the Timeline is opened, so a
+ * background upload doesn't fetch them again.
+ */
 export async function syncExtras() {
   const problems: string[] = [];
   for (const [name, step] of [
-    ['places', syncPlaces],
+    ['places', async () => ((await unsentPlaces()).length ? syncPlaces() : undefined)],
     ['corrections', pushCorrections],
     ['motion', syncMotion],
   ] as const) {

@@ -14,6 +14,7 @@ import { pullLabels, pushCorrections, serverDay, syncPlaces, type DayAnalysis } 
 import { shareTrack } from '../features/history/share';
 import { getPlaces, pendingBetween, saveZone, savePlace, setUserMode } from '../features/history/store';
 import { downloadRange } from '../features/location/history';
+import { syncNow } from '../features/location/sync';
 import { pointsBetween, type HistoryPoint } from '../features/location/queue';
 import { ServerError } from '../lib/server';
 import { Button, Card, Row, useTheme } from '../lib/ui';
@@ -92,46 +93,77 @@ export default function TimelineScreen() {
     const range = end.getTime() !== start.getTime();
     const current = () => shownKey.current === `${from}-${end.getTime()}`;
 
+    // Counting visits to each stay is the slow part (it reads every point ever recorded near it), so the
+    // in-between views skip it and it's done once, for the view that stays on screen. Ranges never count them.
+    const countVisits = !range;
+
     // What's on the phone, straight away.
-    const [pts, local, waiting] = await Promise.all([
+    const [pts, local, waitingHere] = await Promise.all([
       pointsBetween(from, to),
-      localDay(from, to, !range),
+      localDay(from, to, countVisits && !askServer),
       pendingBetween(from, to),
     ]);
     if (!current()) return;
     setPoints(pts);
-    setPending(waiting);
+    setPending(waitingHere);
     setAnalysis(local);
     setFromServer(false);
     if (!askServer) return;
+
+    // 0. Upload this range's waiting points first (shares the run started when the app was opened), so the
+    //    server has the whole day and its view can be used. If it fails, the phone's view stays.
+    let waiting = waitingHere;
+    if (waiting) {
+      await syncNow();
+      waiting = await pendingBetween(from, to);
+      if (!current()) return;
+      setPending(waiting);
+    }
+
+    /** The phone's view is the one that stays: work it out once more, with the visit counts. */
+    const finishOnPhone = async () => {
+      if (!countVisits) return;
+      const done = await localDay(from, to, true);
+      if (current()) setAnalysis(done);
+    };
+    // The server's view comes with its own visit counts. Until all of the day's points are uploaded the phone has
+    // the more complete picture, so the phone's view stays. The server works out one day at a time, so a range
+    // stays as the phone worked it out.
+    const askServerView = !waiting && !range;
 
     // Then the server, in steps, so whatever arrives is shown even if a later step fails.
     // 1. Points the phone doesn't have (older history, Google imports, other devices).
     try {
       if (await downloadRange(from, to)) {
-        const [more, again] = await Promise.all([pointsBetween(from, to), localDay(from, to, !range)]);
+        const [more, again] = await Promise.all([pointsBetween(from, to), localDay(from, to, false)]);
         if (!current()) return;
         setPoints(more);
         setAnalysis(again);
       }
     } catch (e) {
-      if (current()) setNote(`Showing what is on this phone. ${serverProblem(e)}`);
-      return;
+      if (!current()) return;
+      setNote(`Showing what is on this phone. ${serverProblem(e)}`);
+      return finishOnPhone();
     }
     // 2. Google's labels, corrections made on the website, and named places: redo the phone's own view with them.
     const pulled = await Promise.allSettled([pullLabels(from, to), syncPlaces()]);
+    if (!askServerView) {
+      if (!current()) return;
+      setNote('');
+      // A range has no visit counts to add, so it's redone here if anything new came; a day is redone below.
+      if (countVisits) return finishOnPhone();
+      if (pulled.some((r) => r.status === 'fulfilled')) {
+        const again = await localDay(from, to, false);
+        if (current()) setAnalysis(again);
+      }
+      return;
+    }
     if (pulled.some((r) => r.status === 'fulfilled')) {
-      const again = await localDay(from, to, !range);
+      const again = await localDay(from, to, false);
       if (!current()) return;
       setAnalysis(again);
     }
-    // 3. The server's own view, which also knows railways, airports and addresses. Until all of the day's points
-    //    are uploaded the phone has the more complete picture, so keep the phone's. The server works out one day
-    //    at a time, so a range stays as the phone worked it out.
-    if (waiting || range) {
-      if (current()) setNote('');
-      return;
-    }
+    // 3. The server's own view, which also knows railways, airports and addresses.
     try {
       const server = await serverDay(from, to);
       if (!current()) return;
@@ -139,19 +171,21 @@ export default function TimelineScreen() {
       setFromServer(true);
       setNote('');
     } catch (e) {
-      if (current()) setNote(`Worked out on this phone. ${serverProblem(e)}`);
+      if (!current()) return;
+      setNote(`Worked out on this phone. ${serverProblem(e)}`);
+      await finishOnPhone();
     }
   }, []);
 
-  useEffect(() => {
-    setCursorTs(null);
-    load(sel.start, sel.end, true);
-  }, [sel, load]);
-
-  // Coming back to the tab: show anything recorded meanwhile.
+  // One load each time the tab is shown or the days change: the server is asked when the days are new, and
+  // coming back to the same days just shows anything recorded meanwhile.
+  const loadedKey = useRef<string | null>(null);
   useFocusEffect(
     useCallback(() => {
-      load(sel.start, sel.end, false);
+      const fresh = loadedKey.current !== `${sel.start.getTime()}-${sel.end.getTime()}`;
+      loadedKey.current = `${sel.start.getTime()}-${sel.end.getTime()}`;
+      if (fresh) setCursorTs(null);
+      load(sel.start, sel.end, fresh);
     }, [sel, load]),
   );
 

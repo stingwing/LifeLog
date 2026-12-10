@@ -1,6 +1,6 @@
 // Uploading queued points: in batches, and only forgetting points once the server confirms every one.
 import type { QueuedPoint } from '../src/features/location/queue';
-import { syncIfDue, syncNow } from '../src/features/location/sync';
+import { syncIfDue, syncNow, syncOnOpen } from '../src/features/location/sync';
 import { serverFetch } from '../src/lib/server';
 
 const mockState = {
@@ -113,19 +113,36 @@ test('calls made while a sync is running share it', async () => {
 });
 
 describe('syncIfDue (background task)', () => {
-  test('waits for 50 points, or 10 minutes since the last try', async () => {
-    mockState.kv.set('lastSyncAttempt', String(Date.now()));
-    queuePoints(49);
+  test('uploads about twice a day, however many points are waiting', async () => {
+    const now = Date.now();
+    mockState.kv.set('lastSyncOk', String(now - 11 * 3_600_000));
+    mockState.kv.set('lastSyncAttempt', String(now - 11 * 3_600_000));
+    queuePoints(5000);
     await syncIfDue();
     expect(upload).not.toHaveBeenCalled();
 
-    queuePoints(50);
+    mockState.kv.set('lastSyncOk', String(now - 13 * 3_600_000));
+    mockState.kv.set('lastSyncAttempt', String(now - 13 * 3_600_000));
+    queuePoints(1);
     await syncIfDue();
     expect(upload).toHaveBeenCalledTimes(1);
+  });
 
-    upload.mockClear();
+  test('after a failed try, waits an hour before trying again', async () => {
+    const now = Date.now();
+    mockState.kv.set('lastSyncOk', String(now - 20 * 3_600_000));
+    mockState.kv.set('lastSyncAttempt', String(now - 30 * 60_000));
+    queuePoints(10);
+    await syncIfDue();
+    expect(upload).not.toHaveBeenCalled();
+
+    mockState.kv.set('lastSyncAttempt', String(now - 61 * 60_000));
+    await syncIfDue();
+    expect(upload).toHaveBeenCalledTimes(1);
+  });
+
+  test('first upload after install happens straight away', async () => {
     queuePoints(1);
-    mockState.kv.set('lastSyncAttempt', String(Date.now() - 11 * 60_000));
     await syncIfDue();
     expect(upload).toHaveBeenCalledTimes(1);
   });
@@ -133,6 +150,23 @@ describe('syncIfDue (background task)', () => {
   test('nothing queued, nothing sent', async () => {
     queuePoints(0);
     await syncIfDue();
+    expect(upload).not.toHaveBeenCalled();
+  });
+});
+
+describe('syncOnOpen (app brought to the front)', () => {
+  test('uploads straight away, whatever the twice-daily schedule says', async () => {
+    mockState.kv.set('lastSyncOk', String(Date.now() - 60 * 60_000));
+    mockState.kv.set('lastSyncAttempt', String(Date.now() - 6 * 60_000));
+    queuePoints(3);
+    await syncOnOpen();
+    expect(upload).toHaveBeenCalledTimes(1);
+  });
+
+  test('opening the app again within 5 minutes does not upload again', async () => {
+    mockState.kv.set('lastSyncAttempt', String(Date.now() - 2 * 60_000));
+    queuePoints(3);
+    await syncOnOpen();
     expect(upload).not.toHaveBeenCalled();
   });
 });

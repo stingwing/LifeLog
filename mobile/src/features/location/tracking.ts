@@ -84,7 +84,9 @@ const MODE_OPTIONS: Record<TrackingMode, Location.LocationTaskOptions> = {
   },
   still: {
     ...TRACKING_OPTIONS,
-    accuracy: Location.Accuracy.Low,
+    // The coarsest setting (~3 km, cell towers only): just enough to keep recording going. Leaving is noticed by
+    // the 200 m safety geofence, not by these fixes.
+    accuracy: Location.Accuracy.Lowest,
     distanceInterval: 100,
     timeInterval: 15 * 60_000,
     deferredUpdatesInterval: 10 * 60_000,
