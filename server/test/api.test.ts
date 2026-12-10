@@ -8,7 +8,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, before, describe, test } from 'node:test';
 import { healthProof, signRequest } from '../../shared/sign.js';
-import { createApp } from '../src/app.ts';
+import { createApp, tokenProblem } from '../src/app.ts';
 import { openDb, type Db } from '../src/db.ts';
 
 const TOKEN = randomBytes(32).toString('hex');
@@ -23,7 +23,7 @@ interface Running {
 }
 
 const dirs: string[] = [];
-async function start(opts: { limitLoopback?: boolean } = {}): Promise<Running> {
+async function start(opts: { isLocalAddress?: (ip: string) => boolean } = {}): Promise<Running> {
   const dir = mkdtempSync(join(tmpdir(), 'lifelog-test-'));
   dirs.push(dir);
   const store = openDb(join(dir, 'data', 'locations.db'));
@@ -147,9 +147,41 @@ describe('signed requests (home network)', () => {
   });
 });
 
+describe('home network', () => {
+  test('the plain token is refused from other devices; a signed request works', async () => {
+    const s = await start({ isLocalAddress: () => false });
+    try {
+      assert.equal((await fetch(`${s.url}/api/stats`, { headers: { Authorization: `Bearer ${TOKEN}` } })).status, 401);
+      const headers = signRequest(TOKEN, 'GET', '/api/stats', '', Date.now(), nonce());
+      assert.equal((await fetch(`${s.url}/api/stats`, { headers })).status, 200);
+    } finally {
+      await s.close();
+    }
+  });
+});
+
+describe('request bodies', () => {
+  test('are not parsed before the token is checked', async () => {
+    const bad = { method: 'POST', body: '{not json', headers: { 'Content-Type': 'application/json' } };
+    assert.equal((await fetch(`${srv.url}/api/points`, bad)).status, 401, 'no token');
+    assert.equal((await fetch(`${srv.url}/api/points`, { ...bad, headers: { ...bad.headers, Authorization: 'Bearer wrong' } })).status, 401);
+    const stale = signRequest(TOKEN, 'POST', '/api/points', bad.body, Date.now() - 10 * MIN, nonce());
+    assert.equal((await fetch(`${srv.url}/api/points`, { ...bad, headers: { ...bad.headers, ...stale } })).status, 401, 'stale signature');
+    const res = await bearer('/api/points', { method: 'POST', body: bad.body });
+    assert.equal(res.status, 400, 'with the token');
+    assert.deepEqual(await res.json(), { error: 'body is not valid JSON' });
+  });
+
+  test('a body over 10 MB is refused in JSON', async () => {
+    const res = await bearer('/api/points', { method: 'POST', body: JSON.stringify({ points: [], pad: 'x'.repeat(11 * 1024 * 1024) }) });
+    assert.equal(res.status, 413);
+    assert.deepEqual(await res.json(), { error: 'request too large' });
+  });
+});
+
 describe('too many wrong tokens', () => {
   test('after 30 wrong tokens an address is refused, even with the right token', async () => {
-    const s = await start({ limitLoopback: true });
+    const s = await start({ isLocalAddress: () => false });
     try {
       for (let i = 0; i < 30; i++) {
         assert.equal((await fetch(`${s.url}/api/stats`, { headers: { Authorization: 'Bearer wrong' } })).status, 401);
@@ -184,7 +216,7 @@ describe('web page', () => {
     const html = await (await fetch(`${srv.url}/`)).text();
     assert.doesNotMatch(html, /<script>/);
     assert.doesNotMatch(html, /\son[a-z]+="/, 'inline event handlers');
-    for (const path of ['/app.js', '/shared/sign.js', '/vendor/leaflet/leaflet.js']) {
+    for (const path of ['/app.js', '/vendor/leaflet/leaflet.js']) {
       const res = await fetch(`${srv.url}${path}`);
       assert.equal(res.status, 200, path);
       assert.match(res.headers.get('content-type') ?? '', /javascript/, path);
@@ -391,4 +423,12 @@ test('request signatures match an independent HMAC', () => {
   const sig = signRequest(TOKEN, 'get', '/api/stats', '', 123, n)['X-LifeLog-Signature'];
   const e3b0 = 'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855'; // SHA-256 of nothing
   assert.equal(sig, createHmac('sha256', TOKEN).update(`lifelog-request-v1\nGET\n/api/stats\n123\n${n}\n${e3b0}`).digest('hex'));
+});
+
+test('API_TOKEN must be long and random', () => {
+  assert.equal(tokenProblem(TOKEN), null);
+  assert.equal(tokenProblem(randomBytes(16).toString('hex')), null);
+  for (const weak of ['', 'change-me', 'correct horse battery', 'a'.repeat(64), 'abababab'.repeat(8)]) {
+    assert.notEqual(tokenProblem(weak), null, weak);
+  }
 });

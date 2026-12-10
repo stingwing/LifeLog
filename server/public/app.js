@@ -1,5 +1,3 @@
-import { signRequest, toHex } from '/shared/sign.js';
-
 const DAY = 86400000;
 const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
@@ -13,23 +11,26 @@ const MODE_ICON = { walking: '🚶', running: '🏃', cycling: '🚲', driving: 
 const MODE_COLOUR = { walking: '#30b158', running: '#c2410c', cycling: '#0d9488', driving: '#0a84ff', motorcycle: '#4f46e5', bus: '#d97706', train: '#9333ea', ferry: '#0891b2', flight: '#e11d48', other: '#6b7280', unknown: '#6b7280' };
 const SOURCE = { user: 'you set this', google: 'from Google', map: 'from the railway/airport map', motion: "from the phone's motion sensors", speed: 'guessed from speed' };
 
+// Over plain HTTP (the home-network address), anyone on the Wi-Fi who can change traffic could swap this page's
+// code for their own and read the token as you type it. So the page only asks for the token over HTTPS
+// (Tailscale) or on this machine, and refuses to work anywhere else. The phone app can still use the home address.
+const plainHttp = location.protocol === 'http:' && !['localhost', '127.0.0.1', '[::1]'].includes(location.hostname);
+
 function askToken() {
+  if (plainHttp) return;
   const t = prompt('API token (API_TOKEN from the server .env):');
   if (t) { token = t.trim(); localStorage.setItem('apiToken', token); }
 }
-if (!token) askToken();
-
-// Over HTTPS (Tailscale) or on this machine the token can be sent as is. Over plain HTTP on the home network,
-// anyone on the Wi-Fi could read it, so requests are signed with it instead (see shared/sign.js).
-const plainHttp = location.protocol === 'http:' && !['localhost', '127.0.0.1', '[::1]'].includes(location.hostname);
-function authHeaders(method, path, body) {
-  if (!plainHttp) return { Authorization: 'Bearer ' + token };
-  return signRequest(token, method, path, body, Date.now(), toHex(crypto.getRandomValues(new Uint8Array(16))));
-}
+if (plainHttp) {
+  // A token saved here by an older version of this page: don't leave it where swapped-in code could read it.
+  localStorage.removeItem('apiToken');
+  token = null;
+} else if (!token) askToken();
 
 async function api(path, init = {}) {
-  const auth = authHeaders(init.method || 'GET', path, typeof init.body === 'string' ? init.body : '');
-  const r = await fetch(path, { ...init, headers: { ...auth, ...(init.body ? { 'Content-Type': 'application/json' } : {}), ...init.headers } });
+  if (plainHttp) throw new Error('open the timeline at its Tailscale (https://) address, or on the server itself. ' +
+    "It doesn't ask for the token over the home network, where it could be read.");
+  const r = await fetch(path, { ...init, headers: { Authorization: 'Bearer ' + token, ...(init.body ? { 'Content-Type': 'application/json' } : {}), ...init.headers } });
   if (r.status === 401) { askToken(); throw new Error('unauthorized'); }
   if (r.status === 429) throw new Error('too many wrong tokens recently; try again in 10 minutes');
   if (!r.ok) throw new Error(r.status + ' ' + r.statusText);

@@ -109,13 +109,19 @@ async function isLifeLog(base: string) {
 }
 
 
+/**
+ * One request, given up after `ms`. Redirects are never followed: our server never redirects, and following one
+ * would send the request (its body: your locations) to wherever the redirect points, such as a Wi-Fi sign-in page.
+ */
 export async function fetchWithTimeout(url: string, init: RequestInit, ms: number) {
   const ctrl = new AbortController();
   const t = setTimeout(() => ctrl.abort(), ms);
   try {
-    return await fetch(url, { ...init, signal: ctrl.signal });
+    return await fetch(url, { ...init, redirect: 'error', signal: ctrl.signal });
   } catch (e) {
-    throw new Error((e as Error).name === 'AbortError' ? 'no response' : (e as Error).message);
+    const { name, message } = e as Error;
+    if (name === 'AbortError') throw new Error('no response');
+    throw new Error(/redirect/i.test(message) ? "redirected somewhere else (a Wi-Fi sign-in page?), so it isn't the LifeLog server" : message);
   } finally {
     clearTimeout(t);
   }

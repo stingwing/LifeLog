@@ -12,6 +12,8 @@ import { toGpx, toKml } from './gpx.ts';
 
 const DAY = 86_400_000;
 
+const isLoopback = (ip: string) => ip === '127.0.0.1' || ip === '::1' || ip === '::ffff:127.0.0.1';
+
 export interface AppOptions {
   /** The API token (API_TOKEN). */
   token: string;
@@ -19,12 +21,27 @@ export interface AppOptions {
   deps: AnalyseDeps;
   /** Folders searched for the newest backup (BACKUP_DIR, BACKUP_COPY_DIR). */
   backupDirs: string[];
-  /** Also count wrong tokens from this machine (Tailscale Serve). Off normally; the tests turn it on. */
-  limitLoopback?: boolean;
+  /**
+   * Which client addresses count as this machine: they may send the plain token, and aren't locked out after
+   * wrong ones. Normally the loopback addresses (Tailscale Serve, a browser on this PC); the tests pass
+   * () => false to act like a device on the home network.
+   */
+  isLocalAddress?: (ip: string) => boolean;
+}
+
+/**
+ * What's wrong with an API_TOKEN, or null if it's strong enough. Anyone who can reach /health can test guesses
+ * at the token offline, so it has to be long and random, like the one .env.example's command makes.
+ */
+export function tokenProblem(token: string): string | null {
+  if (!token || token === 'change-me') return 'API_TOKEN is not set.';
+  if (token.length < 32) return `API_TOKEN is ${token.length} characters; it needs at least 32.`;
+  if (new Set(token).size < 10) return 'API_TOKEN repeats too few characters to be random.';
+  return null;
 }
 
 /** The web server: the timeline page and the API. index.ts starts it; the tests start their own. */
-export function createApp({ token: TOKEN, deps, backupDirs: BACKUP_DIRS, limitLoopback = false }: AppOptions) {
+export function createApp({ token: TOKEN, deps, backupDirs: BACKUP_DIRS, isLocalAddress = isLoopback }: AppOptions) {
   const store = deps.store;
   const app = express();
   app.disable('x-powered-by');
@@ -43,17 +60,9 @@ export function createApp({ token: TOKEN, deps, backupDirs: BACKUP_DIRS, limitLo
     next();
   });
 
-  // Keep the raw body: signed requests cover it byte for byte.
-  app.use(express.json({ limit: '10mb', verify: (req, _res, buf) => void ((req as unknown as { rawBody: Buffer }).rawBody = buf) }));
-
   // Timeline web page (it asks for the token itself, so the static files are public).
   app.use(express.static(fileURLToPath(new URL('../public', import.meta.url))));
   app.use('/vendor/leaflet', express.static(fileURLToPath(new URL('../node_modules/leaflet/dist', import.meta.url))));
-  // The request-signing code, shared with the app; the page uses it when it's opened over plain HTTP.
-  app.get('/shared/sign.js', (_req, res) => {
-    res.type('text/javascript').sendFile(fileURLToPath(new URL('../../shared/sign.js', import.meta.url)));
-  });
-
   /**
    * GET /health — "is a LifeLog server here?". With ?nonce=<random hex>, it also answers with proof that it knows
    * the token, so the phone can check a home-network address really is your server before sending it anything.
@@ -75,24 +84,33 @@ export function createApp({ token: TOKEN, deps, backupDirs: BACKUP_DIRS, limitLo
     return true;
   }
 
+  /** Whether a request comes from this machine. Tailscale Serve's requests all do; the home network's don't. */
+  const isLocal = (req: Request) => isLocalAddress(req.ip ?? req.socket.remoteAddress ?? '');
+
   /**
-   * Two ways in: "Authorization: Bearer <token>" (over HTTPS: Tailscale, or this machine), or a signed request
-   * (plain HTTP on the home network: the token itself never crosses the network). See shared/sign.js.
+   * Two ways in: "Authorization: Bearer <token>", accepted only from this machine (Tailscale Serve's HTTPS, or a
+   * browser on this PC), or a signed request (plain HTTP on the home network: the token itself never crosses the
+   * network). See shared/sign.js. The plain token is refused from anywhere else, so a client that sends it over
+   * the home network by mistake learns at once that it shouldn't.
    */
-  function authorised(req: Request): boolean {
+  function authorised(req: Request, raw: Buffer): boolean {
     const signature = req.get(HEADER_SIGNATURE);
     if (signature) {
       const time = req.get(HEADER_TIME) ?? '';
       const nonce = req.get(HEADER_NONCE);
       const now = Date.now();
-      if (!/^\d{1,16}$/.test(time) || Math.abs(now - Number(time)) > SIGNATURE_MAX_AGE_MS || !isNonce(nonce)) return false;
-      const raw = (req as unknown as { rawBody?: Buffer }).rawBody ?? Buffer.alloc(0);
+      if (!signatureHeadersOk(time, nonce, now)) return false;
       const base = requestBase(req.method, req.originalUrl, time, nonce, sha256(raw).toString('hex'));
       const expected = createHmac('sha256', TOKEN).update(base).digest('hex');
       return sameSecret(signature.toLowerCase(), expected) && nonceIsFresh(nonce, now);
     }
     const header = req.get('authorization') ?? '';
-    return /^Bearer\s+/i.test(header) && sameSecret(header.replace(/^Bearer\s+/i, ''), TOKEN);
+    return isLocal(req) && /^Bearer\s+/i.test(header) && sameSecret(header.replace(/^Bearer\s+/i, ''), TOKEN);
+  }
+
+  /** A signed request's timestamp is recent and its nonce well-formed: checked before its body is read. */
+  function signatureHeadersOk(time: string, nonce: string | undefined, now: number): nonce is string {
+    return /^\d{1,16}$/.test(time) && Math.abs(now - Number(time)) <= SIGNATURE_MAX_AGE_MS && isNonce(nonce);
   }
 
   /**
@@ -100,12 +118,13 @@ export function createApp({ token: TOKEN, deps, backupDirs: BACKUP_DIRS, limitLo
    * home network). Not applied to this machine: Tailscale Serve's requests all arrive from 127.0.0.1, so one of
    * your own devices with an old token would otherwise lock out the rest (and only your tailnet can reach it).
    */
-  const isLoopback = (ip: string) => ip === '127.0.0.1' || ip === '::1' || ip === '::ffff:127.0.0.1';
   const FAIL_LIMIT = 30;
   const FAIL_WINDOW_MS = 10 * 60_000;
   const failures = new Map<string, { count: number; until: number }>();
+  const readBody = express.raw({ type: () => true, limit: '10mb' });
 
-  // Everything under /api needs the token (or a signature made with it).
+  // Everything under /api needs the token (or a signature made with it). The body is read only once the
+  // headers look right, and parsed as JSON only once the request is known to be yours.
   app.use('/api', (req, res, next) => {
     const ip = req.ip ?? req.socket.remoteAddress ?? '?';
     const now = Date.now();
@@ -118,11 +137,33 @@ export function createApp({ token: TOKEN, deps, backupDirs: BACKUP_DIRS, limitLo
       res.set('Retry-After', String(Math.ceil((f.until - now) / 1000)));
       return void res.status(429).json({ error: 'too many wrong tokens; try again later' });
     }
-    if (authorised(req)) return next();
-    if (isLoopback(ip) && !limitLoopback) return void res.status(401).json({ error: 'unauthorized' });
-    if (failures.size > 10_000) failures.clear();
-    failures.set(ip, { count: (f?.count ?? 0) + 1, until: f?.until ?? now + FAIL_WINDOW_MS });
-    res.status(401).json({ error: 'unauthorized' });
+    const refuse = () => {
+      if (!isLocal(req)) {
+        if (failures.size > 10_000) failures.clear();
+        failures.set(ip, { count: (f?.count ?? 0) + 1, until: f?.until ?? now + FAIL_WINDOW_MS });
+      }
+      res.set('Connection', 'close'); // don't keep reading an unwanted body on this connection
+      res.status(401).json({ error: 'unauthorized' });
+    };
+    const signed = !!req.get(HEADER_SIGNATURE);
+    // Bearer requests are decided by their headers alone; signed ones need sane headers before the body is read.
+    if (signed ? !signatureHeadersOk(req.get(HEADER_TIME) ?? '', req.get(HEADER_NONCE), now) : !authorised(req, Buffer.alloc(0))) {
+      return refuse();
+    }
+    readBody(req, res, (err?: unknown) => {
+      if (err) return next(err);
+      const raw = Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0);
+      if (signed && !authorised(req, raw)) return refuse();
+      req.body = undefined;
+      if (raw.length && req.is('application/json')) {
+        try {
+          req.body = JSON.parse(raw.toString('utf8'));
+        } catch {
+          return void res.status(400).json({ error: 'body is not valid JSON' });
+        }
+      }
+      next();
+    });
   });
 
   function isNum(v: unknown): v is number {
@@ -343,6 +384,12 @@ export function createApp({ token: TOKEN, deps, backupDirs: BACKUP_DIRS, limitLo
     }
     store.setUserMode(start, end, mode as TransportMode);
     res.json({ ok: true });
+  });
+
+  // Errors (such as a body over the size limit) answer in JSON too, without details.
+  app.use('/api', (err: { status?: number }, _req: Request, res: express.Response, _next: express.NextFunction) => {
+    const status = typeof err?.status === 'number' && err.status >= 400 && err.status < 500 ? err.status : 500;
+    res.status(status).json({ error: status === 413 ? 'request too large' : status < 500 ? 'bad request' : 'server error' });
   });
 
   // Anything else under /api: answer in JSON, so the app can tell "this server doesn't have that yet"

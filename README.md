@@ -47,7 +47,9 @@ copy .env.example .env
 node -e "console.log(require('crypto').randomBytes(32).toString('hex'))"
 ```
 
-Put that random string into `.env` as `API_TOKEN=...`, then start it:
+Put that random string into `.env` as `API_TOKEN=...`, then start it. The server won't start with a token
+shorter than 32 characters or one that doesn't look random: anyone who can reach the server can test guesses
+at it offline, so it has to be unguessable.
 
 ```powershell
 npm start
@@ -87,9 +89,15 @@ and it uses whichever one answers.
 
 The home address is plain HTTP, so the token never travels over it. Before sending anything there, the app
 asks the server to prove it knows the token (on another Wi-Fi network the same address could be someone else's
-device), and then signs each request with the token instead of sending it. The timeline page does the same when
-opened at the home address. Your location data itself is still unencrypted on the home Wi-Fi, so only do this on
-a network you trust. After 30 wrong tokens from one address in 10 minutes, the server refuses that address for
+device), and then signs each request with the token instead of sending it. The server refuses the plain token
+from any other device, so only signed requests work at the home address. Your location data itself is still
+unencrypted on the home Wi-Fi, so only do this on a network you trust.
+
+The timeline website doesn't work at the home address: open it at the Tailscale address (or
+http://localhost:8787 on the Dell). Over plain HTTP, someone on the Wi-Fi could swap the page's code and read the
+token as you type it, so the page won't ask for it there.
+
+After 30 wrong tokens from one address in 10 minutes, the server refuses that address for
 the rest of the 10 minutes.
 
 ### Keep it running
@@ -312,8 +320,8 @@ database); `npm test` and `npm run typecheck` in `mobile/` (Jest: server calls, 
 
 ### API
 
-All under `/api`, with `Authorization: Bearer <API_TOKEN>` (over HTTPS or from the server's own machine), or
-signed with the token over plain HTTP (`X-LifeLog-Time`, `X-LifeLog-Nonce`, `X-LifeLog-Signature`; see
+All under `/api`, with `Authorization: Bearer <API_TOKEN>` (accepted only from the server's own machine, which
+includes Tailscale Serve), or signed with the token from anywhere else (`X-LifeLog-Time`, `X-LifeLog-Nonce`, `X-LifeLog-Signature`; see
 `shared/sign.js`). `GET /health?nonce=<32 hex digits>` answers with proof the server knows the token. Times are
 epoch milliseconds; a day is its local midnight to the next.
 

@@ -90,6 +90,8 @@ beforeEach(() => {
     const handler = hosts[new URL(url).origin];
     const res = handler ? handler(req) : 'unreachable';
     if (res === 'unreachable') throw new TypeError('Network request failed');
+    // Like expo/fetch: with redirect: 'error', a redirect fails the request instead of being followed.
+    if (res.redirected && init.redirect === 'error') throw new TypeError("Redirect is not allowed when redirect mode is 'error'");
     return res;
   }) as unknown as typeof fetch;
 });
@@ -186,6 +188,16 @@ describe('choosing an address', () => {
     hosts[TAILSCALE] = () => reply(200, {}, { redirected: true });
     const { base } = await serverFetch(settings(), '/api/stats');
     expect(base).toBe(HOME);
+  });
+
+  test('redirects are never followed, so an upload never goes where one points', async () => {
+    hosts[TAILSCALE] = () => reply(200, {}, { redirected: true });
+    hosts[HOME] = () => reply(200, {}, { redirected: true });
+    const err = await serverFetch(settings(), '/api/points', { method: 'POST', body: '{"points":[]}' }).catch((e) => e);
+    expect(err.message).toMatch(/redirected somewhere else/);
+    const calls = (globalThis.fetch as jest.Mock).mock.calls;
+    expect(calls.length).toBeGreaterThan(0);
+    for (const [, init] of calls) expect(init.redirect).toBe('error');
   });
 
   test('when nothing answers, says why for each address', async () => {

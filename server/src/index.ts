@@ -1,6 +1,6 @@
 import { dirname, join } from 'node:path';
 import { transitLoader, type AnalyseDeps } from './analysis.ts';
-import { createApp } from './app.ts';
+import { createApp, tokenProblem } from './app.ts';
 import { openDb } from './db.ts';
 import { nominatim } from './geocode.ts';
 
@@ -10,8 +10,11 @@ const DB_PATH = process.env.DB_PATH ?? './data/locations.db';
 const TRANSIT_PATH = process.env.TRANSIT_PATH ?? join(dirname(DB_PATH), 'transit.json');
 const BACKUP_DIRS = [process.env.BACKUP_DIR ?? './backups', process.env.BACKUP_COPY_DIR].filter(Boolean) as string[];
 
-if (!TOKEN || TOKEN === 'change-me' || TOKEN.length < 16) {
-  console.error('Set API_TOKEN in server/.env to a long random secret (see .env.example).');
+const problem = tokenProblem(TOKEN);
+if (problem) {
+  console.error(`${problem} Set API_TOKEN in server/.env to a long random secret, made with:`);
+  console.error(`  node -e "console.log(require('crypto').randomBytes(32).toString('hex'))"`);
+  console.error('Then run npm run phone-setup again and paste the new setup into the app.');
   process.exit(1);
 }
 
