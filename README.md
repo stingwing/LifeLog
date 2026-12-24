@@ -27,6 +27,8 @@
 * **Summaries, search and heatmap** (website): distance and time by mode for each day, "when was I last here?",
   "all bike rides in March", and a map of everywhere you've been.
 * **Private zones** (app): areas where points are blurred or not recorded at all, applied on the phone.
+* **Sleep recording** (iPhone, optional): press Start at night and Stop in the morning to see snoring, coughing,
+  talking and long quiet gaps, and listen to them.
 * **Export and backup:** GPX/KML from the app and website, a one-tap copy of the phone's data, and server
   backups with a warning when the newest one is old.
 
@@ -149,6 +151,26 @@ Set `GEOCODE=nominatim` in `.env` to show street addresses for stays you haven't
 stay's position, rounded to about 100 m, to OpenStreetMap's nominatim.openstreetmap.org (at most one request a
 second). Addresses are cached in the database, so each spot is only looked up once.
 
+### Sleep recordings: where they're kept
+
+Recordings uploaded from the app's Sleep tab take about 230 MB a night and are kept until you delete them. They go in
+`server/data/sleep` unless you set another folder in `.env`, for example on a bigger drive:
+
+```
+SLEEP_DIR=F:\LifeLog sleep
+```
+
+These are recordings of your bedroom, so use a folder that isn't shared and that only your own account can open. To
+do that for a new folder, in PowerShell:
+
+```powershell
+icacls "F:\LifeLog sleep" /inheritance:r /grant:r "${env:USERNAME}:(OI)(CI)F"
+```
+
+(If the server runs as a different account, grant that account instead.) `npm run backup` includes the results but
+**not the audio**, so the server has the only copy. To delete a night's audio, delete its folder: the name starts
+with the start time in epoch milliseconds.
+
 ### Import your old Google history
 
 Get whichever export you can, then pass the files or folder to the importer:
@@ -266,6 +288,27 @@ Without one the Timeline tab shows a note instead of the map.
 * **Share GPX / KML** exports the day. **Settings → Export and backup** exports the last 7 or 30 days or
   everything, and **Back up this phone's data** makes a complete copy to save in Files or iCloud Drive.
 
+### Sleep recording
+
+iPhone only (Android doesn't show the tab), and only when you start it.
+
+1. **Sleep** tab: pick the room, press **Start recording**, and allow the microphone the first time.
+2. Leave the phone on charge beside the bed. You can lock it. **Don't swipe LifeLog away:** that ends the recording.
+3. Press **Stop recording** in the morning. On Wi-Fi, with Tailscale connected, it uploads straight away; keep the
+   app open until it finishes. Otherwise it uploads the next time you open the app on Wi-Fi.
+
+Open a night, in the app or on the website's **Sleep** tab, to see loudness and each kind of sound through the night.
+Play any sound in the list, or tap the loudness chart to hear 30 seconds from there, which is how to check for
+snoring it missed.
+
+* The sounds are recognised on the phone by iOS itself. The recordings only ever go to your own server, and only
+  over https (Tailscale), never the plain home-network address.
+* Other apps' sound and your alarm still work while it records. A phone call pauses it; that time shows as "not recorded".
+* The phone deletes its audio once the server confirms it has all of it. The night's results stay on the phone.
+  They aren't included in *Back up this phone's data* or in iCloud backups.
+* **Quiet gaps** are steady breathing or snoring that stops for 10 to 90 seconds and starts again. Turning over looks
+  the same, so they're only something to listen to, not evidence of sleep apnoea.
+
 ### How background tracking works (and its limits)
 
 * Uses Balanced accuracy (~100 m, Wi-Fi/cell assisted) with a 25 m distance filter, and lets iOS batch
@@ -298,13 +341,15 @@ shared/                 plain TypeScript used by both server and app (no depende
   places.ts, privacy.ts named places, visits, private zones
   summary.ts, export.ts day summaries, GPX/KML
   transit.ts            railway/airport matching
-  analysis.test.ts      tests (run with npm test in server/)
+  sleep.ts              a night's recording log → sounds, quiet gaps, loudness
+  *.test.ts             tests (run with npm test in server/)
 server/
   src/index.ts          API + static site
   src/db.ts             SQLite schema and queries
   src/analysis.ts       a day's stays/trips/summary, place suggestions
   src/google.ts         parses all Google export formats
   src/geocode.ts        optional street addresses (Nominatim)
+  src/sleep.ts          sleep recordings: storage and API
   scripts/              import-google, backup, phone-setup, fetch-transit
   public/index.html     timeline website (Leaflet + OpenStreetMap)
 mobile/
@@ -312,11 +357,12 @@ mobile/
   src/features/location tracking, background tasks, offline queue, upload
   src/features/history  stays/trips on the phone, places, corrections, zones, export
   src/features/motion   the iPhone's motion-sensor history (native code in modules/motion-activity)
+  src/features/sleep    sleep recording, upload and playback (native code in modules/sleep-recorder)
   src/lib/              settings (Keychain), shared UI
 ```
 
 Checks: `npm test` and `npm run typecheck` in `server/` (shared logic, plus the whole API over HTTP with a throwaway
-database); `npm test` and `npm run typecheck` in `mobile/` (Jest: server calls, uploads, setup block).
+database); `npm test` and `npm run typecheck` in `mobile/` (Jest: server calls, uploads, sleep uploads, setup block).
 
 ### API
 
@@ -335,4 +381,6 @@ epoch milliseconds; a day is its local midnight to the next.
 | `GET /places`, `POST /places`, `GET /places/suggestions?tz` | named places (newest change wins); spots worth naming |
 | `GET /activities?from&to`, `POST /activities`, `PUT /activities/user` | mode labels; motion readings; your corrections |
 | `GET /export.gpx`, `GET /export.kml` | exports |
+| `GET /sleep?limit`, `GET /sleep/:id` | nights, newest first; one night in full. Sleep routes are refused at the home-network address |
+| `PUT /sleep/:id/log`, `PUT /sleep/:id/audio/:n`, `GET /sleep/:id/audio/:n` | a night's log; its 5-minute audio files, checked against the log's hashes |
 | `GET /stats`, `GET /days?tz` | totals and last backup; days with data |

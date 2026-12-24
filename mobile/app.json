@@ -14,7 +14,9 @@
           "NSAllowsLocalNetworking": true
         },
         "NSLocalNetworkUsageDescription": "LifeLog uploads your location history to your own server on your home network.",
-        "NSMotionUsageDescription": "LifeLog uses motion data to tell whether you were walking, cycling or in a vehicle on each trip. It stays on your phone and your own server."
+        "NSMotionUsageDescription": "LifeLog uses motion data to tell whether you were walking, cycling or in a vehicle on each trip. It stays on your phone and your own server.",
+        "NSMicrophoneUsageDescription": "LifeLog records sound only while you have a sleep recording running, to show snoring, coughing and talking. It stays on your phone and your own server.",
+        "UIBackgroundModes": ["audio"]
       }
     },
     "android": {
@@ -44,7 +46,8 @@
           "isAndroidForegroundServiceEnabled": true
         }
       ],
-      "expo-sharing"
+      "expo-sharing",
+      "./plugins/withAndroidKeepRules"
     ],
     "scheme": "lifelog"
   }

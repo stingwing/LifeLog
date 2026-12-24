@@ -1,7 +1,7 @@
 // Run with: npm test (in server/). Starts the real web server on a spare port with a throwaway database and
 // talks to it over HTTP, the way the phone and the timeline page do.
 import assert from 'node:assert/strict';
-import { createHmac, randomBytes } from 'node:crypto';
+import { createHash, createHmac, randomBytes } from 'node:crypto';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
@@ -28,7 +28,7 @@ async function start(opts: { isLocalAddress?: (ip: string) => boolean } = {}): P
   dirs.push(dir);
   const store = openDb(join(dir, 'data', 'locations.db'));
   const backups = join(dir, 'backups');
-  const app = createApp({ token: TOKEN, deps: { store, transit: () => null, geocoder: null }, backupDirs: [backups], ...opts });
+  const app = createApp({ token: TOKEN, deps: { store, transit: () => null, geocoder: null }, backupDirs: [backups], sleepDir: join(dir, 'sleep'), ...opts });
   const server = app.listen(0, '127.0.0.1');
   await new Promise<void>((r) => server.once('listening', () => r()));
   const { port } = server.address() as AddressInfo;
@@ -431,4 +431,75 @@ test('API_TOKEN must be long and random', () => {
   for (const weak of ['', 'change-me', 'correct horse battery', 'a'.repeat(64), 'abababab'.repeat(8)]) {
     assert.notEqual(tokenProblem(weak), null, weak);
   }
+});
+
+describe('sleep recordings', () => {
+  const START = Date.UTC(2026, 0, 5, 12, 30);
+  const ID = `${START}-0a1b2c3d`;
+  const audio = randomBytes(5000);
+  const sha = createHash('sha256').update(audio).digest('hex');
+  const log = [
+    { k: 'start', ts: START, id: ID, room: 'Spare room', v: 1 },
+    { k: 'lvl', ts: START, db: Array(60).fill(-55) },
+    { k: 'det', ts: START + 5000, ms: 3000, c: { snoring: 80 } },
+    { k: 'seg', n: 0, ts: START, ms: 60_000, bytes: audio.length, sha },
+    { k: 'end', ts: START + 60_000 },
+  ].map((l) => JSON.stringify(l)).join('\n');
+  const putLog = (id = ID, body = log) => bearer(`/api/sleep/${id}/log?device=iphone`, { method: 'PUT', body, headers: { 'Content-Type': 'application/x-ndjson' } }).then(json);
+  const putAudio = (n: number | string, body: Buffer, id = ID) =>
+    bearer(`/api/sleep/${id}/audio/${n}`, { method: 'PUT', body: new Uint8Array(body), headers: { 'Content-Type': 'audio/mp4' } }).then(json);
+
+  test('log, then audio, then both come back; sending them again is fine', async () => {
+    assert.equal((await putAudio(0, audio)).status, 404, 'no log yet');
+    assert.deepEqual((await putLog()).body, { ok: true, audioHere: [] });
+    assert.equal((await putAudio(0, audio)).status, 200);
+    assert.equal((await putAudio(0, audio)).status, 200);
+    assert.deepEqual((await putLog()).body, { ok: true, audioHere: [0] });
+
+    const [n] = (await get('/api/sleep')).body;
+    assert.equal(n.id, ID);
+    assert.equal(n.totals.snoring.count, 1);
+    assert.deepEqual([n.audioHere, n.audioTotal, n.events], [1, 1, undefined]);
+    const one = (await get(`/api/sleep/${ID}`)).body;
+    assert.equal(one.night.room, 'Spare room');
+    assert.deepEqual(one.audioHere, [0]);
+    const back = await bearer(`/api/sleep/${ID}/audio/0`);
+    assert.equal(back.headers.get('content-type'), 'audio/mp4');
+    assert.deepEqual(Buffer.from(await back.arrayBuffer()), audio);
+  });
+
+  test("audio that isn't what the log says is refused and does not replace the good copy", async () => {
+    await putLog();
+    await putAudio(0, audio);
+    for (const bad of [audio.subarray(1), randomBytes(audio.length), Buffer.alloc(0)]) assert.equal((await putAudio(0, bad)).status, 400);
+    assert.equal((await putAudio(1, audio)).status, 404, 'not in the log');
+    assert.deepEqual(Buffer.from(await (await bearer(`/api/sleep/${ID}/audio/0`)).arrayBuffer()), audio);
+  });
+
+  test('odd ids and logs are refused', async () => {
+    assert.equal((await putLog(ID, 'hello')).status, 400);
+    assert.equal((await putLog(`${START}-ffffffff`)).status, 400, "another night's log");
+    for (const id of ['..%2f..%2fdata', 'nul', `${ID}%2f..`]) {
+      assert.equal((await get(`/api/sleep/${id}`)).status, 404, id);
+      assert.equal((await putAudio(0, audio, id)).status, 404, id);
+    }
+    assert.equal((await putAudio('0.', audio)).status, 404);
+  });
+
+  test('refused on the home network, even when properly signed', async () => {
+    const home = await start({ isLocalAddress: () => false });
+    try {
+      for (const path of ['/api/sleep', `/api/sleep/${ID}`, `/api/sleep/${ID}/audio/0`]) {
+        const res = await fetch(`${home.url}${path}`, { headers: signRequest(TOKEN, 'GET', path, '', Date.now(), nonce()) });
+        assert.equal(res.status, 403, path);
+      }
+    } finally {
+      await home.close();
+    }
+  });
+
+  test('needs the token', async () => {
+    assert.equal((await fetch(`${srv.url}/api/sleep`)).status, 401);
+    assert.equal((await fetch(`${srv.url}/api/sleep/${ID}/audio/0`)).status, 401);
+  });
 });

@@ -1,3 +1,5 @@
+import { sleepTab } from '/sleep.js';
+
 const DAY = 86400000;
 const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
@@ -60,6 +62,8 @@ function dayRange(iso) { const [y, m, d] = iso.split('-').map(Number); return { 
 const newId = () => crypto.randomUUID ? crypto.randomUUID() : Math.random().toString(16).slice(2) + Date.now().toString(16);
 const stayName = (s) => s.placeName || s.address || `${s.lat.toFixed(4)}, ${s.lon.toFixed(4)}`;
 
+const sleep = sleepTab({ api, getJson, fmtTime, fmtDate, fmtDur });
+
 // ---- tabs ----
 let tab = 'day';
 function showTab(name) {
@@ -67,11 +71,15 @@ function showTab(name) {
   for (const b of document.querySelectorAll('.tabs button')) b.classList.toggle('on', b.dataset.tab === name);
   for (const p of document.querySelectorAll('[data-panel]')) p.hidden = p.dataset.panel !== name;
   $('dayHead').hidden = name !== 'day';
+  $('map').hidden = name === 'sleep';
+  $('sleep').hidden = name !== 'sleep';
+  if (name !== 'sleep') sleep.hide();
   setPicking(false);
   if (name === 'day') load($('day').value);
   if (name === 'places') loadPlaces();
   if (name === 'search') { layer.clearLayers(); fillPlaceSelect(); }
   if (name === 'heat') loadHeat();
+  if (name === 'sleep') sleep.show();
 }
 for (const b of document.querySelectorAll('.tabs button')) b.onclick = () => showTab(b.dataset.tab);
 

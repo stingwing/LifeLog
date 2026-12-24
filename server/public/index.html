@@ -16,7 +16,7 @@
     h1 { font-size: 17px; margin: 0 0 10px; }
     h2 { font-size: 13px; color: var(--muted); font-weight: 600; margin: 14px 16px 6px; text-transform: uppercase; letter-spacing: .03em; }
     .tabs { display: flex; gap: 4px; margin-bottom: 10px; }
-    .tabs button { flex: 1; }
+    .tabs button { flex: 1; padding: 6px 4px; }
     .tabs button.on { background: var(--accent); border-color: var(--accent); color: #fff; }
     .nav, .row { display: flex; gap: 6px; align-items: center; }
     input, select { font: inherit; padding: 6px 8px; border: 1px solid var(--line); border-radius: 8px; background: transparent; color: inherit; min-width: 0; }
@@ -44,6 +44,31 @@
     #map { height: 100%; }
     #map.picking { cursor: crosshair; }
     .empty { padding: 16px; color: var(--muted); }
+    #sleep { overflow: auto; padding: 16px 24px 40px; min-width: 0; }
+    #sleep h2 { font-size: 20px; color: var(--fg); text-transform: none; letter-spacing: 0; margin: 4px 0; }
+    #sleep .note { margin: 4px 0 12px; max-width: 75ch; }
+    .night { display: block; width: 100%; text-align: left; border: 0; border-left: 4px solid transparent; border-bottom: 1px solid var(--line); border-radius: 0; padding: 10px 12px; }
+    .night[aria-current="true"] { border-left-color: var(--accent); background: color-mix(in srgb, var(--accent) 10%, transparent); }
+    .night .k { display: block; font-weight: 600; }
+    .night .d, .tile .d { color: var(--muted); font-size: 13px; }
+    .tiles { display: flex; flex-wrap: wrap; gap: 8px 28px; margin: 12px 0; }
+    .tile .d, .tile .v { display: block; }
+    .tile .v { font-size: 20px; font-weight: 600; }
+    .nightChart { position: relative; }
+    .nightChart svg { display: block; cursor: pointer; }
+    .nightChart .grid { stroke: var(--line); }
+    .nightChart .axis { fill: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums; }
+    .nightChart .lane { fill: var(--fg); font-size: 13px; }
+    .nightChart .loud { fill: color-mix(in srgb, var(--fg) 40%, var(--bg)); }
+    .nightChart .typical { fill: var(--accent); }
+    .nightChart .span { fill: var(--fg); }
+    .nightChart .hollow { fill: none; stroke: var(--fg); }
+    .nightChart .cross { stroke: var(--muted); pointer-events: none; }
+    .tip { position: absolute; top: 8px; width: 198px; padding: 6px 10px; font-size: 13px; background: var(--bg); border: 1px solid var(--line); border-radius: 8px; box-shadow: 0 2px 8px #0003; pointer-events: none; }
+    .player { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; margin-bottom: 12px; }
+    #sleep table { border-collapse: collapse; margin-top: 10px; }
+    #sleep th, #sleep td { text-align: left; padding: 6px 20px 6px 0; border-bottom: 1px solid var(--line); font-variant-numeric: tabular-nums; }
+    #sleep th { color: var(--muted); font-size: 13px; font-weight: 600; }
     [hidden] { display: none !important; }
     @media (max-width: 760px) { body { grid-template-columns: 1fr; grid-template-rows: 45dvh 1fr; } aside { order: 2; border-right: 0; border-top: 1px solid var(--line); } }
   </style>
@@ -58,6 +83,7 @@
         <button data-tab="places">Places</button>
         <button data-tab="search">Search</button>
         <button data-tab="heat">Heatmap</button>
+        <button data-tab="sleep">Sleep</button>
       </div>
       <div id="dayHead">
         <div class="nav">
@@ -117,6 +143,8 @@
       </div>
     </div>
 
+    <div class="panel" data-panel="sleep" hidden><div id="nightList"></div></div>
+
     <footer>
       <button id="gpx">Download GPX</button>
       <button id="kml">KML</button>
@@ -125,6 +153,7 @@
     </footer>
   </aside>
   <div id="map"></div>
+  <main id="sleep" hidden></main>
 
   <script src="/vendor/leaflet/leaflet.js"></script>
   <script type="module" src="/app.js"></script>

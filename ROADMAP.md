@@ -72,6 +72,35 @@ iPhone build to confirm:
 - Battery-aware switching in the background, especially waking from "still" mode on the geofence.
 - Sharing files (GPX/KML/backup) from the share sheet.
 
+## Sleep recording: built, not yet tried on a phone
+
+The aim is to see whether anything stands out in a night's sleep (snoring, coughing, talking, long quiet gaps).
+It's for curiosity: quiet gaps are something to listen to, not evidence of sleep apnoea. How to use it is in the
+[README](README.md#sleep-recording).
+
+- **Manual only:** Start and Stop buttons on the app's Sleep tab, and a choice of room. Nothing starts by itself.
+- **Recorder:** native iOS module `mobile/modules/sleep-recorder`. iOS's built-in sound classifier (SoundAnalysis)
+  runs on the phone; the log and 5-minute audio files are saved as the night goes on. Interruptions show as "not recorded".
+- **Rules** for what counts as snoring, a quiet gap and so on are in `shared/sleep.ts` and applied each time a night
+  is opened, so tuning them improves old nights too.
+- **Upload after Stop, on Wi-Fi only,** and only to the https (Tailscale) address: the home-network address is signed
+  but not encrypted, and the server refuses sleep requests there. The phone deletes its audio only once the
+  server confirms it has all of it.
+- **Audio is stored as files (`SLEEP_DIR`), outside the database,** so backups don't include it. The results are in the
+  database, so backups do include them.
+- **Kept self-contained,** so it can become its own app if overnight recording turns out to interrupt location
+  tracking. The `diag` table's launches show whether it does.
+
+**To revisit: keeping every recording.** For now everything uploaded is kept and nothing is deleted automatically,
+at roughly 7 GB a month if used every night. Once the snoring labels have been checked over some real nights, decide
+whether to delete full recordings after a set time (14 days was suggested). Clips are played out of the full
+recordings, so to keep clips after that, they'd have to be cut out and saved first.
+
+**Next for sleep:**
+- Try it: a few minutes first, then a full night. Check locking the phone, a phone call, an alarm, and Stop.
+- Tune the rules on real nights, especially with the aircon running.
+- Home Assistant: CO2, temperature, humidity and aircon use for the night, fetched by the server.
+
 ## Still open
 
 - **Bus vs car:** both show as driving unless Google or you said otherwise. Matching routes to bus lines and

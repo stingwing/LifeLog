@@ -9,6 +9,7 @@ import { HEADER_NONCE, HEADER_SIGNATURE, HEADER_TIME, SIGNATURE_MAX_AGE_MS, heal
 import { analyseDay, placeSuggestions, tripsBetween, yieldToOthers, type AnalyseDeps } from './analysis.ts';
 import type { Point } from './db.ts';
 import { toGpx, toKml } from './gpx.ts';
+import { openSleep, sleepRoutes } from './sleep.ts';
 
 const DAY = 86_400_000;
 
@@ -21,6 +22,8 @@ export interface AppOptions {
   deps: AnalyseDeps;
   /** Folders searched for the newest backup (BACKUP_DIR, BACKUP_COPY_DIR). */
   backupDirs: string[];
+  /** Where sleep recordings' audio is kept (SLEEP_DIR). */
+  sleepDir: string;
   /**
    * Which client addresses count as this machine: they may send the plain token, and aren't locked out after
    * wrong ones. Normally the loopback addresses (Tailscale Serve, a browser on this PC); the tests pass
@@ -41,7 +44,7 @@ export function tokenProblem(token: string): string | null {
 }
 
 /** The web server: the timeline page and the API. index.ts starts it; the tests start their own. */
-export function createApp({ token: TOKEN, deps, backupDirs: BACKUP_DIRS, isLocalAddress = isLoopback }: AppOptions) {
+export function createApp({ token: TOKEN, deps, backupDirs: BACKUP_DIRS, sleepDir, isLocalAddress = isLoopback }: AppOptions) {
   const store = deps.store;
   const app = express();
   app.disable('x-powered-by');
@@ -52,7 +55,7 @@ export function createApp({ token: TOKEN, deps, backupDirs: BACKUP_DIRS, isLocal
     res.set({
       'Content-Security-Policy':
         "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: https://tile.openstreetmap.org; " +
-        "connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
+        "connect-src 'self'; media-src 'self' blob:; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
       'X-Frame-Options': 'DENY',
       'X-Content-Type-Options': 'nosniff',
       'Referrer-Policy': 'strict-origin-when-cross-origin',
@@ -155,6 +158,7 @@ export function createApp({ token: TOKEN, deps, backupDirs: BACKUP_DIRS, isLocal
       const raw = Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0);
       if (signed && !authorised(req, raw)) return refuse();
       req.body = undefined;
+      res.locals.raw = raw; // for uploads that aren't JSON (sleep recordings)
       if (raw.length && req.is('application/json')) {
         try {
           req.body = JSON.parse(raw.toString('utf8'));
@@ -385,6 +389,8 @@ export function createApp({ token: TOKEN, deps, backupDirs: BACKUP_DIRS, isLocal
     store.setUserMode(start, end, mode as TransportMode);
     res.json({ ok: true });
   });
+
+  sleepRoutes(app, openSleep(store.db, sleepDir), isLocal);
 
   // Errors (such as a body over the size limit) answer in JSON too, without details.
   app.use('/api', (err: { status?: number }, _req: Request, res: express.Response, _next: express.NextFunction) => {

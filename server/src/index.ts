@@ -10,6 +10,9 @@ const DB_PATH = process.env.DB_PATH ?? './data/locations.db';
 const TRANSIT_PATH = process.env.TRANSIT_PATH ?? join(dirname(DB_PATH), 'transit.json');
 const BACKUP_DIRS = [process.env.BACKUP_DIR ?? './backups', process.env.BACKUP_COPY_DIR].filter(Boolean) as string[];
 
+// Sleep recordings are about 230 MB a night, so this can be on another drive.
+const SLEEP_DIR = process.env.SLEEP_DIR || join(dirname(DB_PATH), 'sleep');
+
 const problem = tokenProblem(TOKEN);
 if (problem) {
   console.error(`${problem} Set API_TOKEN in server/.env to a long random secret, made with:`);
@@ -24,7 +27,7 @@ const deps: AnalyseDeps = {
   transit: transitLoader(TRANSIT_PATH),
   geocoder: process.env.GEOCODE === 'nominatim' ? nominatim(store, 'LifeLog self-hosted location diary') : null,
 };
-const app = createApp({ token: TOKEN, deps, backupDirs: BACKUP_DIRS });
+const app = createApp({ token: TOKEN, deps, backupDirs: BACKUP_DIRS, sleepDir: SLEEP_DIR });
 
 // Default: only this machine can connect; Tailscale Serve provides HTTPS access for your devices.
 const HOST = process.env.HOST ?? '127.0.0.1';
