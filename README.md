@@ -168,8 +168,9 @@ icacls "F:\LifeLog sleep" /inheritance:r /grant:r "${env:USERNAME}:(OI)(CI)F"
 ```
 
 (If the server runs as a different account, grant that account instead.) `npm run backup` includes the results but
-**not the audio**, so the server has the only copy. To delete a night's audio, delete its folder: the name starts
-with the start time in epoch milliseconds.
+**not the audio**, so the server has the only copy. Folders and files are named by date and time, such as
+`2026-01-05 22.30 0a1b2c3d\000 2026-01-05 22.30.00.m4a`; the server finds them by the code at the end of the folder's name
+and the number at the start of the file's, so keep those if you rename any. To delete a night's audio, delete its folder.
 
 ### Import your old Google history
 

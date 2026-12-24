@@ -1,14 +1,20 @@
 import type { DatabaseSync } from 'node:sqlite';
 import type { Express, NextFunction, Request, Response } from 'express';
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, renameSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, renameSync, statSync, utimesSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { gunzipSync, gzipSync } from 'node:zlib';
-import { isNightId, nightSummary, readNight, segmentFile, type Night } from '../../shared/sleep.ts';
+import { isNightId, nightSummary, readNight, segmentFile, type AudioSegment, type Night } from '../../shared/sleep.ts';
 
 /**
  * Sleep recordings: each night's log (in the database, so backups include the results) and its audio (plain
  * files in `dir`, so backups don't include it). Everything recorded is kept; see "To revisit" in ROADMAP.md.
+ *
+ * Folders and files are named for people, in this computer's local time:
+ *   2026-01-05 22.30 0a1b2c3d\000 2026-01-05 22.30.00.m4a
+ * They're found again by the parts that never change (the end of the night's id, and the file's number), not by the
+ * date, so a different time zone or clock change can't lose a recording. Names from before this
+ * (<night id>\000.m4a) still work, and are renamed when the server starts.
  */
 export function openSleep(db: DatabaseSync, dir: string) {
   db.exec(`
@@ -44,7 +50,74 @@ export function openSleep(db: DatabaseSync, dir: string) {
     return night;
   }
 
-  const audioPath = (id: string, n: number) => join(root, id, segmentFile(n));
+  const pad = (n: number) => String(n).padStart(2, '0');
+  /** "2026-01-05 22.30" in local time (Windows doesn't allow colons in names). */
+  function stamp(ts: number, seconds = false) {
+    const d = new Date(ts);
+    const time = [d.getHours(), d.getMinutes(), ...(seconds ? [d.getSeconds()] : [])].map(pad).join('.');
+    return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${time}`;
+  }
+  const newFolder = (night: Night) => `${stamp(night.start)} ${night.id.slice(-8)}`;
+  const newFile = (seg: AudioSegment) => `${segmentFile(seg.n).replace('.m4a', '')} ${stamp(seg.start, true)}.m4a`;
+
+  const list = (path: string) => {
+    try {
+      return readdirSync(path);
+    } catch {
+      return []; // not there (yet), or its drive isn't connected
+    }
+  };
+
+  /** The night's folder, whatever its date says, or null if it has none yet. */
+  const folders = new Map<string, string>();
+  function folderOf(id: string): string | null {
+    const known = folders.get(id);
+    if (known && existsSync(known)) return known;
+    const name = list(root).find((f) => f === id || f.endsWith(` ${id.slice(-8)}`));
+    if (!name) return null;
+    folders.set(id, join(root, name));
+    return join(root, name);
+  }
+
+  /** The night's audio files here, by number. */
+  function filesOf(id: string): Map<number, string> {
+    const folder = folderOf(id);
+    const out = new Map<number, string>();
+    for (const f of folder ? list(folder) : []) {
+      const m = /^(\d{3})( .*)?\.m4a$/.exec(f);
+      if (m) out.set(Number(m[1]), join(folder!, f));
+    }
+    return out;
+  }
+
+  /** Shows the recording's time as the file's date, too. Only for looks, so a failure doesn't matter. */
+  function setDate(path: string, ts: number) {
+    try {
+      utimesSync(path, new Date(ts), new Date(ts));
+    } catch {}
+  }
+
+  /** Gives recordings stored under the old names the new ones. A file that's open elsewhere keeps its name until next time. */
+  function renameOld() {
+    for (const id of list(root).filter(isNightId)) {
+      const night = get(id);
+      if (!night) continue;
+      for (const [n, path] of filesOf(id)) {
+        const seg = night.audio.find((s) => s.n === n);
+        if (!seg) continue;
+        try {
+          const target = join(root, id, newFile(seg));
+          if (path !== target) renameSync(path, target);
+          setDate(target, seg.start);
+        } catch {}
+      }
+      try {
+        renameSync(join(root, id), join(root, newFolder(night)));
+      } catch {}
+      folders.delete(id);
+    }
+  }
+  renameOld();
 
   return {
     get,
@@ -55,17 +128,22 @@ export function openSleep(db: DatabaseSync, dir: string) {
     list(limit: number) {
       return (newest.all(limit) as { id: string }[]).map((r) => get(r.id)).filter((n): n is Night => n !== null);
     },
-    audioPath,
+    /** Where a recording is, or null if it isn't here. */
+    audioPath: (id: string, n: number) => filesOf(id).get(n) ?? null,
     /** The segments whose audio is here, complete. (Each file is checked against the log's hash when it arrives.) */
     audioHere(night: Night): number[] {
-      return night.audio.filter((s) => statSync(audioPath(night.id, s.n), { throwIfNoEntry: false })?.size === s.bytes).map((s) => s.n);
+      const files = filesOf(night.id);
+      const size = (n: number) => (files.has(n) ? statSync(files.get(n)!, { throwIfNoEntry: false })?.size : undefined);
+      return night.audio.filter((s) => size(s.n) === s.bytes).map((s) => s.n);
     },
-    saveAudio(id: string, n: number, data: Buffer) {
-      const path = audioPath(id, n);
-      mkdirSync(join(root, id), { recursive: true });
+    saveAudio(night: Night, seg: AudioSegment, data: Buffer) {
+      const folder = folderOf(night.id) ?? join(root, newFolder(night));
+      mkdirSync(folder, { recursive: true });
+      const path = filesOf(night.id).get(seg.n) ?? join(folder, newFile(seg));
       // Written under another name first, so a power cut can't leave half a file that looks finished.
       writeFileSync(`${path}.part`, data);
       renameSync(`${path}.part`, path);
+      setDate(path, seg.start);
     },
   };
 }
@@ -126,7 +204,7 @@ export function sleepRoutes(app: Express, store: SleepStore, isLocal: (req: Requ
     if (data.length !== seg.bytes || createHash('sha256').update(data).digest('hex') !== seg.sha256) {
       return void res.status(400).json({ error: "the recording doesn't match the log" });
     }
-    store.saveAudio(night.id, seg.n, data);
+    store.saveAudio(night, seg, data);
     res.json({ ok: true });
   });
 
@@ -136,7 +214,7 @@ export function sleepRoutes(app: Express, store: SleepStore, isLocal: (req: Requ
     const seg = night && segmentFor(req, res, night);
     if (!night || !seg) return;
     const path = store.audioPath(night.id, seg.n);
-    if (!existsSync(path)) return void res.status(404).json({ error: "that recording isn't on the server" });
+    if (!path) return void res.status(404).json({ error: "that recording isn't on the server" });
     res.set('Cache-Control', 'private, no-store');
     // The folder is wherever the owner put it, perhaps under one starting with a dot.
     res.type('audio/mp4').sendFile(path, { dotfiles: 'allow', cacheControl: false }, (err) => err && !res.headersSent && next(err));

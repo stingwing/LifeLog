@@ -2,7 +2,7 @@
 // talks to it over HTTP, the way the phone and the timeline page do.
 import assert from 'node:assert/strict';
 import { createHash, createHmac, randomBytes } from 'node:crypto';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -10,6 +10,8 @@ import { after, before, describe, test } from 'node:test';
 import { healthProof, signRequest } from '../../shared/sign.js';
 import { createApp, tokenProblem } from '../src/app.ts';
 import { openDb, type Db } from '../src/db.ts';
+import { openSleep } from '../src/sleep.ts';
+import { readNight } from '../../shared/sleep.ts';
 
 const TOKEN = randomBytes(32).toString('hex');
 const MIN = 60_000;
@@ -496,6 +498,58 @@ describe('sleep recordings', () => {
     } finally {
       await home.close();
     }
+  });
+
+  /** A store on its own folder, for looking at the files it makes. */
+  function store() {
+    const dir = mkdtempSync(join(tmpdir(), 'lifelog-sleep-'));
+    dirs.push(dir);
+    const db = openDb(join(dir, 'x.db')).db;
+    const night = readNight(log)!;
+    return { root: join(dir, 'sleep'), db, night, open: () => openSleep(db, join(dir, 'sleep')) };
+  }
+  const p = (n: number) => String(n).padStart(2, '0');
+  const local = new Date(START);
+  const day = `${local.getFullYear()}-${p(local.getMonth() + 1)}-${p(local.getDate())} ${p(local.getHours())}.${p(local.getMinutes())}`;
+
+  test('folders and files are named by local date and time', () => {
+    const { root, db, night, open } = store();
+    const s = open();
+    s.save(log, night, 'iphone');
+    s.saveAudio(night, night.audio[0], audio);
+    s.saveAudio(night, night.audio[0], audio); // sent twice: still one file
+    assert.deepEqual(readdirSync(root), [`${day} 0a1b2c3d`]);
+    const file = `000 ${day}.${p(local.getSeconds())}.m4a`;
+    assert.deepEqual(readdirSync(join(root, `${day} 0a1b2c3d`)), [file]);
+    assert.equal(statSync(join(root, `${day} 0a1b2c3d`, file)).mtimeMs, START);
+    assert.deepEqual(s.audioHere(night), [0]);
+    db.close();
+  });
+
+  test('recordings under the old names are renamed when the server starts, and still play', () => {
+    const { root, db, night, open } = store();
+    open().save(log, night, 'iphone');
+    mkdirSync(join(root, ID), { recursive: true });
+    writeFileSync(join(root, ID, '000.m4a'), audio);
+    mkdirSync(join(root, 'something else'));
+    const s = open();
+    assert.equal(existsSync(join(root, ID)), false);
+    assert.deepEqual(readdirSync(root).sort(), [`${day} 0a1b2c3d`, 'something else'].sort());
+    assert.deepEqual(s.audioHere(night), [0]);
+    assert.deepEqual(readFileSync(s.audioPath(ID, 0)!), audio);
+    db.close();
+  });
+
+  test('a recording is still found if its folder shows another date', () => {
+    const { root, db, night, open } = store();
+    open().save(log, night, 'iphone');
+    mkdirSync(join(root, '2001-01-01 00.00 0a1b2c3d'), { recursive: true });
+    writeFileSync(join(root, '2001-01-01 00.00 0a1b2c3d', '000 2001-01-01 00.00.00.m4a'), audio);
+    const s = open();
+    assert.deepEqual(s.audioHere(night), [0]);
+    s.saveAudio(night, night.audio[0], audio);
+    assert.equal(readdirSync(root).length, 1, 'no second folder');
+    db.close();
   });
 
   test('needs the token', async () => {
